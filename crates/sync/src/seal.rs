@@ -175,6 +175,8 @@ fn new_file(tmp: &Path) -> io::Result<File> {
 fn clean_up<T>(result: io::Result<T>, tmp: &Path, token: &Token) -> io::Result<T> {
     match result {
         Ok(done) if !token.is_abandoned() => Ok(done),
+        // That file is not ours to remove.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         other => {
             let _ = fs::remove_file(tmp);
             other.and(Err(io::Error::other("given up")))

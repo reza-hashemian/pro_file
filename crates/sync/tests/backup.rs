@@ -369,7 +369,11 @@ fn two_backups_cannot_share_a_destination() {
 fn restore_gives_back_the_original() {
     let s = Setup::new();
     s.write("README", "upper");
-    s.write("Readme", "lower");
+    // Disks of a Mac usually hold these two for the same name.
+    let both = !s.source.join("Readme").exists();
+    if both {
+        s.write("Readme", "lower");
+    }
     s.write("a|b?/x: y.py", "x");
     s.write("50%25.txt", "x");
     s.write("run.sh", "#!/bin/sh");
@@ -396,10 +400,8 @@ fn restore_gives_back_the_original() {
     let report = restore(&dest, &back, None, &mut worker, &mut |_, _| {}).unwrap();
     assert!(report.issues.is_empty(), "{:?}", report.issues);
     let read = |rel: &str| fs::read_to_string(back.join(rel)).unwrap();
-    assert_eq!(
-        (read("README"), read("Readme")),
-        ("upper".into(), "lower".into())
-    );
+    assert_eq!(read("README"), "upper");
+    assert_eq!(read("Readme"), if both { "lower" } else { "upper" });
     assert_eq!(read("a|b?/x: y.py"), "x");
     assert_eq!(read("50%25.txt"), "x");
     assert!(back.join("empty").is_dir());

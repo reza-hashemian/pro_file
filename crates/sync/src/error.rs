@@ -84,6 +84,8 @@ pub enum IssueKind {
     Damaged,
     /// The stored copy is missing.
     Missing,
+    /// Restored under another name: this disk does not tell `README` from `Readme`.
+    NameTaken,
 }
 
 impl IssueKind {
@@ -91,7 +93,7 @@ impl IssueKind {
     pub fn is_note(self) -> bool {
         matches!(
             self,
-            Self::Special | Self::Rules | Self::SameDisk | Self::IgnoredButUnique
+            Self::Special | Self::Rules | Self::SameDisk | Self::IgnoredButUnique | Self::NameTaken
         )
     }
 }

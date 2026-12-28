@@ -439,6 +439,21 @@ await check('changes made by other programs appear', async () => {
   fs.unlinkSync(at('from-outside.txt'));
   await until(`!${cell('from-outside.txt')}`);
 });
+await check('a double click survives a redraw between the clicks', async () => {
+  await goHome();
+  const p = await spot(cell('Documents'));
+  await click(p);
+  await js(`for (let i = 0; i < 2; i++) dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', key: 'h', ctrlKey: true, bubbles: true }))`);
+  await click(p, { count: 1 });
+  await inFolder('Documents');
+  // Two clicks on different things are not a double click.
+  await goHome();
+  await click(cell('Documents'));
+  await click(cell('Music'));
+  await sleep(200);
+  same(await title(), 'home');
+  same(await chosen(), ['Music']);
+});
 await check('a click survives a redraw between press and release', async () => {
   const p = await spot(`document.querySelectorAll('.place')[2]`);
   await mouse('mousePressed', p, { clickCount: 1 });
@@ -943,6 +958,25 @@ await check('server: unknown ones are shown first, the password is asked again',
   await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
   await key('Escape');
   await quiet();
+});
+await check('a disk that is not connected: one click shows it works, then opens it', async () => {
+  await js(`(() => { const b = window.__PRO_FILE_BRIDGE__; const real = window.realCall = b.call; window.mounts = 0; let on = false;
+    const disk = () => ({ device: '/dev/fake9', name: 'Slow disk', path: on ? ${Q(at('Documents'))} : null, fs: 'ntfs', total: 100, free: 50, system: false, network: false });
+    b.call = async (name, input) => {
+      if (name === 'disks') return [disk()];
+      if (name === 'mount') { window.mounts++; await new Promise(done => setTimeout(done, 900)); on = true; return null; }
+      return real(name, input); }; })()`);
+  const row = labelled('.place', 'Slow disk');
+  await until(`${row}?.classList.contains('off')`, 'the disk', 9000);
+  expect(await js(`${row}.offsetHeight >= 34`), 'too small to hit');
+  await click(row);
+  await until(`!!${row}?.querySelector('.spin')`, 'a sign that it works');
+  await shot('34-mounting');
+  await click(row);
+  await inFolder('Documents');
+  same(await js('window.mounts'), 1);
+  await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
+  await goHome();
 });
 await check('English, dark', async () => {
   const pick = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); await quiet(); };

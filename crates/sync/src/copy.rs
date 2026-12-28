@@ -114,6 +114,8 @@ pub fn copy_to_temp(source: &Path, tmp: &Path, token: &Token) -> io::Result<Copi
     let result = try_copy(source, tmp, token);
     match result {
         Ok(copied) if !token.is_abandoned() => Ok(copied),
+        // That file is not ours to remove.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         other => {
             let _ = std::fs::remove_file(tmp);
             other.and(Err(io::Error::other("given up")))

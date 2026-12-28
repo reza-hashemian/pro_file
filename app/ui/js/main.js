@@ -438,16 +438,22 @@ function drawContent() {
   if (!quietDraw && !isOpen() && !/^(INPUT)$/.test(document.activeElement?.tagName)) live.scroller.focus();
 }
 
+let clicked = {}; // The last file that was clicked, and when.
+
 function addGrid(mode, items, path) {
   const grid = new Grid(mode, hostOf(tab));
   grid.path = path;
   grid.setItems(items);
   grid.scroller.addEventListener('pointerdown', e => press(e, grid));
-  grid.scroller.addEventListener('dblclick', e => {
-    // The first click may have been on a cell that was redrawn since.
+  grid.scroller.addEventListener('click', e => {
+    if (e.target.closest('.rename') || command(e) || e.shiftKey) return;
+    // The cell that was pressed may have been drawn again since.
     const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest('.cell');
-    const item = cell && grid.sheet.contains(cell) && grid.items[cell.dataset.i];
-    if (item && e.button === 0) openItem(item);
+    const item = cell && grid.sheet.contains(cell) ? grid.items[cell.dataset.i] : null;
+    // The browser forgets the first click when the list is drawn again, so it is remembered here.
+    const twice = item && clicked.path === item.path && e.timeStamp - clicked.at < 500;
+    clicked = twice || !item ? {} : { path: item.path, at: e.timeStamp };
+    if (twice) openItem(item);
   });
   grid.scroller.addEventListener('contextmenu', e => contextMenu(e, grid));
   grids.push(grid);

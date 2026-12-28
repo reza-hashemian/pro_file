@@ -10,6 +10,7 @@ export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gr
 let places = [];
 let disks = [];
 let verdicts = {};
+const mounting = new Set(); // Devices being connected; a slow disk takes seconds.
 
 export const allDisks = () => disks;
 
@@ -67,13 +68,19 @@ export function drawSidebar(current, { go, redraw, health, more, connect }) {
       return disks.find(d => d.device === disk.device)?.path;
     };
     if (!disk.path) {
+      const waiting = mounting.has(disk.device);
       const mount = async () => {
-        const path = await change('mount');
+        if (mounting.has(disk.device)) return;
+        mounting.add(disk.device);
+        redraw();
+        const path = await change('mount').finally(() => mounting.delete(disk.device));
         if (path) go(path);
+        else redraw();
       };
-      nodes.push(el('div.place.off', {
-        role: 'button', tabIndex: 0, title: label, onclick: mount, onkeydown: e => e.key === 'Enter' && mount(),
-      }, glyph('disk'), el('span', {}, label)));
+      nodes.push(el('div.place.disk.off' + (waiting ? '.waiting' : ''), {
+        role: 'button', tabIndex: 0, title: `${label}: ${t(waiting ? 'mounting' : 'notMounted')}`, 'aria-busy': String(waiting),
+        onclick: mount, onkeydown: e => e.key === 'Enter' && mount(),
+      }, glyph('disk'), el('span', {}, label, el('small', {}, t(waiting ? 'mounting' : 'notMounted'))), waiting && el('i.spin')));
       continue;
     }
     const canEject = disk.network || (disk.device && !disk.system);
