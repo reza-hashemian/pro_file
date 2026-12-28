@@ -1,8 +1,8 @@
 //! The backup page: rules files kept for the window, plans, runs, and the rule tester.
 
-use pro_file_rules::{Config, ConfigError, Decision, Rules, Why, rules_for};
+use pro_file_rules::{Config, ConfigError, Decision, Rules, Why, decide, rules_for};
 use pro_file_sync::{
-    self as sync, Action, Brake, Destination, Issue, Options, Plan, Refusal, Worker,
+    self as sync, Action, Brake, Destination, Issue, IssueKind, Options, Plan, Refusal, Worker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,15 @@ pub struct Test {
     text: String,
     /// Full, or inside the source folder.
     file: String,
+}
+
+/// Answers to the files a plan was not sure about.
+#[derive(Deserialize)]
+pub struct Answers {
+    id: String,
+    keep: Vec<PathBuf>,
+    #[serde(rename = "drop")]
+    leave: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -298,7 +307,16 @@ fn issues<'a>(all: impl Iterator<Item = &'a Issue>) -> Value {
     json!({ "count": all.len(), "list": all.iter().take(SHOWN).collect::<Vec<_>>() })
 }
 
+/// Only a person can know whether this file matters.
+fn is_question(issue: &Issue) -> bool {
+    matches!(
+        issue.kind,
+        IssueKind::IgnoredButUnique | IssueKind::NeedsDecision
+    )
+}
+
 fn summary(plan: &Plan) -> Value {
+    let questions = plan.issues.iter().filter(|i| is_question(i));
     let copies = plan.steps.iter().filter_map(|step| match step.action {
         Action::Copy { reason } => {
             Some(json!({ "path": step.entry.rel.to_string_lossy(), "reason": reason }))
@@ -320,7 +338,10 @@ fn summary(plan: &Plan) -> Value {
         "gone": { "count": gone.len(), "list": gone.iter().take(SHOWN).collect::<Vec<_>>() },
         "left_out": left_out(plan),
         "kept_despite_rules": plan.kept_despite_rules,
-        "issues": issues(plan.issues.iter()),
+        "moved": plan.moved_files,
+        "environments": plan.environments.len(),
+        "questions": questions.take(SHOWN).map(|i| i.path.to_string_lossy()).collect::<Vec<_>>(),
+        "issues": issues(plan.issues.iter().filter(|i| !is_question(i))),
         "blocked": plan.blocked,
     })
 }
@@ -358,6 +379,17 @@ impl App {
                 self.drop_plan();
                 trashcan::put(&[shelf.file(&id, "toml")?])?;
                 let _ = fs::remove_file(shelf.file(&id, "json")?);
+                Ok(Value::Null)
+            }
+            "backup_decide" => {
+                fn all(paths: &[PathBuf]) -> Vec<&Path> {
+                    paths.iter().map(PathBuf::as_path).collect()
+                }
+                let answers: Answers = args(input)?;
+                self.drop_plan();
+                let text = shelf.text(&answers.id)?;
+                let text = decide(&text, &all(&answers.keep), &all(&answers.leave))?;
+                shelf.save(Some(answers.id), &text)?;
                 Ok(Value::Null)
             }
             "backup_test" => test_rules(&args(input)?),
@@ -492,7 +524,7 @@ impl App {
                 "time": seconds(), "complete": report.is_complete(),
                 "copied": report.copied, "bytes": report.copied_bytes,
                 "replaced": report.replaced, "same": report.same,
-                "links": report.links, "archived": report.archived,
+                "links": report.links, "archived": report.archived, "moved": report.moved,
                 "issues": issues(report.issues.iter().filter(|i| !i.kind.is_note())),
             });
             let mut last = result.clone();
@@ -531,6 +563,7 @@ impl App {
             let report = sync::restore(&dest, &to, worker, &mut |i, n| meter.count(i, n))?;
             Ok(json!({
                 "to": token_of(&to), "files": report.files, "links": report.links,
+                "setup": report.setup,
                 "issues": issues(report.issues.iter()),
             }))
         })

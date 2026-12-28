@@ -1,3 +1,4 @@
+import { choices } from './tools.js';
 import { el } from './dom.js';
 import { call } from './backend.js';
 import { glyph } from './icons.js';
@@ -268,6 +269,7 @@ const issueLine = i => el('li', {}, el('bdi', { dir: 'ltr' }, i.path), el('span'
 function showPlan(result, job) {
   const { blocked, issues, gone, left_out: left } = result;
   const { id, name } = page;
+  const nothing = result.up_to_date;
   const again = options => () => plan(id, name, options);
   const start = async () => {
     // Said first: a small backup can end before the answer to `backup_run` is here.
@@ -280,14 +282,27 @@ function showPlan(result, job) {
       showError(error);
     }
   };
+  const { questions } = result;
+  const { picked, nodes } = choices(questions.map(p => ({ key: p, on: true, node: el('div', {}, path(p)) })), () => {});
+  const answer = async () => {
+    try {
+      await call('backup_decide', { id, keep: questions.filter(p => picked.has(p)), drop: questions.filter(p => !picked.has(p)) });
+      again({})();
+    } catch (error) {
+      showError(error);
+    }
+  };
+  const small = !result.files && !nothing && t('b-small');
   const leftFiles = left.reduce((n, g) => n + g.count, 0);
-  const nothing = result.up_to_date;
   fill(
     el('div.verdict' + (blocked ? '.bad' : issues.count ? '.watch' : ''), {}, glyph('disk'), el('div', {},
-      el('b', {}, blocked ? t('b-blocked') : nothing ? t('b-nothing') : t('b-will-copy', { n: result.files, size: size(result.bytes) })),
+      el('b', {}, blocked ? t('b-blocked') : nothing ? t('b-nothing') : small || t('b-will-copy', { n: result.files, size: size(result.bytes) })),
       el('p', {}, el('bdi', {}, name), el('span', {}, t('b-same', { n: result.same })), gone.count > 0 && el('span', {}, t('b-gone', { n: gone.count }))))),
     blocked && el('div.problem', {}, el('b', {}, blocked.blocked === 'no-space'
       ? t('x-no-space', { needed: size(blocked.needed), free: size(blocked.free) }) : t(`x-${blocked.blocked}`, { n: blocked.gone, all: blocked.known }))),
+    questions.length > 0 && el('div.questions', {}, el('b', {}, t('b-ask')), el('p', {}, t('b-ask-text')), nodes),
+    result.moved > 0 && el('p.aside', {}, t('b-moved', { n: result.moved })),
+    result.environments > 0 && el('p.aside', {}, t('b-env', { n: result.environments })),
     result.kept_despite_rules > 0 && el('p.aside', {}, t('b-kept', { n: result.kept_despite_rules })),
     part('b-list-issues', issues.count, issues.list.map(issueLine)),
     part('b-list-copy', result.files, result.copies.map(c => el('li', {}, el('bdi', { dir: 'ltr' }, c.path), el('span', {}, t(`r-${c.reason}`))))),
@@ -297,7 +312,7 @@ function showPlan(result, job) {
       button('back', () => { call('backup_drop').catch(() => {}); showList(); }),
       button('b-full', again({ full: true })),
       blocked?.blocked === 'mass-removal' && button('b-allow', again({ allow_mass_removal: true })),
-      !blocked && !nothing && button('b-start', start, '.main')),
+      questions.length ? button('b-answer', answer, '.main') : !blocked && !nothing && button('b-start', start, '.main')),
   );
 }
 
@@ -317,15 +332,15 @@ export async function backupEnded({ id, step, job, result, error }, state) {
   if (state === 'cancelled') return toast(t(step === 'backup' ? 'b-cancelled' : 'b-stopped'));
   if (error) return showError(error);
   if (page?.view === 'list') showList();
-  const { issues } = result;
-  const title = step === 'backup' ? t('b-done', { n: result.copied, size: size(result.bytes) })
+  const { issues, setup = [] } = result;
+  const title = step === 'backup' ? (!result.copied && result.moved ? t('b-done-moved', { n: result.moved }) : t('b-done', { n: result.copied, size: size(result.bytes) }))
     : step === 'verify' ? t(issues.count ? 'b-verified-bad' : 'b-verified', { n: issues.count || result.good }) : t('b-restored', { n: result.files });
   if (!issues.count && step !== 'restore') return toast(title);
   // Never pushes away what the person is typing.
   if (page && page.view !== 'list') return toast(title);
   const show = await ask({
-    title, text: issues.count ? t('b-attention', { n: issues.count }) : t('b-restored-text'),
-    list: issues.list.map(i => `${i.path}: ${t(`i-${i.kind}`)}`),
+    title, text: issues.count ? t('b-attention', { n: issues.count }) : t(setup.length ? 'b-restored-setup' : 'b-restored-text'),
+    list: issues.count ? issues.list.map(i => `${i.path}: ${t(`i-${i.kind}`)}`) : setup.map(s => (s.folder ? `cd '${s.folder.replaceAll("'", "'\\''")}' && ${s.command}` : s.command)), code: !issues.count,
     buttons: [step === 'restore' && { label: t('h-show'), value: true }, { label: t('ok'), value: false, style: 'main' }].filter(Boolean),
   });
   if (show) actions.go(result.to);

@@ -5,10 +5,11 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::copy::{copy_to_temp, flush_disk, make_link, mtime_ns, remove_tree};
+use crate::copy::{copy_to_temp, flush_disk, make_link, mtime_ns, remove_tree, set_mode};
 use crate::index::Record;
 use crate::plan::{Action, Plan, Step};
 use crate::scan::EntryKind;
+use crate::setup::{read_environments, write_environments};
 use crate::worker::{JobError, Worker};
 use crate::{Destination, Error, Issue, IssueKind, Refusal, names, time};
 
@@ -34,6 +35,8 @@ pub struct Report {
     pub replaced: usize,
     pub links: usize,
     pub archived: usize,
+    /// Renamed or moved in the source, so moved here instead of copied.
+    pub moved: usize,
     pub same: usize,
     pub issues: Vec<Issue>,
 }
@@ -121,6 +124,14 @@ pub fn execute(
         }
         run.save_sometimes()?;
     }
+    if !plan.environments.is_empty() {
+        let state = &run.dest.state;
+        let mut all = read_environments(state);
+        all.extend(plan.environments.clone());
+        // A deleted environment keeps its list for as long as its project is here.
+        all.retain(|p, _| p.is_empty() || run.dest.index.records.contains_key(p));
+        write_environments(state, &all)?;
+    }
     // An empty path: only the slow flush is left.
     on_event(Event {
         path: Path::new(""),
@@ -188,6 +199,28 @@ impl Run<'_> {
             (Action::MakeDir, EntryKind::Dir { mode }) => {
                 self.worker.run(move |_| fs::create_dir(&target))?;
                 self.dest.index.set(dest_path, Record::Dir { mode: *mode });
+            }
+            (Action::Move { from }, EntryKind::File { mode, .. }) => {
+                let gone = || JobError::Io(io::Error::other("the stored copy is gone"));
+                let records = &self.dest.index.records;
+                let mut record = records.get(from).cloned().ok_or_else(gone)?;
+                if let Record::File { mode: old, .. } = &mut record {
+                    *old = *mode;
+                }
+                let (stored, mode) = (self.dest.root.join(from), *mode);
+                self.worker.run(move |token| {
+                    token.commit(|| {
+                        if exists(&target)? {
+                            return Err(ErrorKind::AlreadyExists.into());
+                        }
+                        fs::rename(&stored, &target)?;
+                        set_mode(&target, mode);
+                        Ok(())
+                    })
+                })?;
+                self.dest.index.remove(from);
+                self.dest.index.set(dest_path, record);
+                self.report.moved += 1;
             }
             (Action::RecordLink, EntryKind::Link { target, to_dir }) => {
                 let record = Record::Link {

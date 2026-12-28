@@ -125,7 +125,7 @@ export async function openSpace(where) {
 const MONTH = 30 * 24 * 3600 * 1000;
 
 /** A list with boxes to tick. `lines`: { key, node, on } */
-function choices(lines, changed) {
+export function choices(lines, changed) {
   const picked = new Set(lines.filter(l => l.on).map(l => l.key));
   const nodes = lines.map(({ key, node }) => {
     const box = el('input', { type: 'checkbox', checked: picked.has(key), onchange: () => {

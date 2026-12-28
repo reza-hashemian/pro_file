@@ -741,3 +741,45 @@ fn git_projects_show_what_is_not_saved() {
     assert_eq!(all, json!({}));
     assert!(!lab.path("work/project/ran").exists());
 }
+
+#[test]
+fn a_backup_asks_about_files_nothing_can_make_again() {
+    let lab = Lab::new();
+    lab.write("work/.gitignore", "*.db\n");
+    lab.write("work/notes.db", "mine");
+    lab.write("work/[02]/junk.db", "junk");
+    lab.write("work/web/package.json", "{}");
+    let id = lab.new_backup("asks");
+    lab.ok("backup_prepare", json!({ "id": id }));
+    let plan = || {
+        let job = lab.ok("backup_plan", json!({ "id": id }));
+        (job.clone(), lab.ended(&job)["result"].clone())
+    };
+    let (old, first) = plan();
+    assert_eq!(first["questions"], json!(["[02]/junk.db", "notes.db"]));
+    lab.ok(
+        "backup_decide",
+        json!({ "id": id, "keep": ["notes.db"], "drop": ["[02]/junk.db"] }),
+    );
+    assert_eq!(
+        lab.code("backup_run", json!({ "plan": old })),
+        Code::PlanGone
+    );
+    let (job, second) = plan();
+    assert_eq!(second["questions"], json!([]), "{second}");
+    let run = lab.ok("backup_run", json!({ "plan": job }));
+    assert_eq!(lab.ended(&run)["result"]["complete"], true);
+    assert!(lab.path("disk/copy/notes.db").exists());
+    assert!(!lab.path("disk/copy/[02]/junk.db").exists());
+
+    fs::rename(lab.path("work/notes.db"), lab.path("work/kept.sqlite")).unwrap();
+    assert_eq!(plan().1["moved"], 1);
+    fs::create_dir(lab.path("back")).unwrap();
+    let to = lab.token("back");
+    let job = lab.ok("backup_restore", json!({ "id": id, "to": to }));
+    let setup = lab.ended(&job)["result"]["setup"].clone();
+    assert_eq!(
+        setup,
+        json!([{ "folder": "web", "command": "npm install" }])
+    );
+}

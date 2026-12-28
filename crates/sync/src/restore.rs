@@ -1,3 +1,4 @@
+use pro_file_rules::has_library_list;
 use serde::Serialize;
 use std::fs;
 use std::io;
@@ -5,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::copy::{copy_to_temp, hash_file, make_link, set_mode};
 use crate::index::Record;
+use crate::setup::{Setup, read_environments, setup_steps};
 use crate::worker::{JobError, Worker};
 use crate::{Destination, Error, Issue, IssueKind, Refusal, names};
 
@@ -12,6 +14,10 @@ use crate::{Destination, Error, Issue, IssueKind, Refusal, names};
 pub struct RestoreReport {
     pub files: usize,
     pub links: usize,
+    /// How many lists of libraries were put back next to their projects.
+    pub environments: usize,
+    /// What to run to install the libraries that are not in the backup.
+    pub setup: Vec<Setup>,
     pub issues: Vec<Issue>,
 }
 
@@ -34,6 +40,9 @@ fn issue(path: &str, error: &JobError) -> Issue {
 
 /// Where a stored path goes. Windows keeps the safe spelling, it has no other.
 fn original(path: &str) -> Option<PathBuf> {
+    if path.is_empty() {
+        return Some(PathBuf::new());
+    }
     let decoded = names::decode_path(path)?;
     Some(if cfg!(windows) {
         path.split('/').collect()
@@ -130,6 +139,32 @@ pub fn restore(
             )),
         }
     }
+    let mut names: Vec<String> = Vec::new();
+    for (path, record) in &dest.index.records {
+        if let (Record::File { .. }, Some(rel)) = (record, original(path)) {
+            let parts: Vec<_> = rel.iter().map(|p| p.to_string_lossy()).collect();
+            names.push(parts.join("/"));
+        }
+    }
+    for (project, libraries) in read_environments(&dest.state) {
+        let is_dir = matches!(dest.index.records.get(&project), Some(Record::Dir { .. }));
+        let Some(rel) = original(&project).filter(|_| is_dir || project.is_empty()) else {
+            continue;
+        };
+        let folder = to.join(&rel);
+        if !has_library_list(&folder) {
+            let list = folder.join("requirements.txt");
+            fs::write(&list, libraries).map_err(Error::io(&list))?;
+            report.environments += 1;
+            let parts: Vec<_> = rel.iter().map(|p| p.to_string_lossy()).collect();
+            names.push(
+                [&parts[..], &["requirements.txt".into()]]
+                    .concat()
+                    .join("/"),
+            );
+        }
+    }
+    report.setup = setup_steps(names.iter().map(String::as_str));
     // Last and deepest first: a read-only folder would refuse its own files.
     for (dir, mode) in dirs.into_iter().rev() {
         set_mode(&dir, mode);

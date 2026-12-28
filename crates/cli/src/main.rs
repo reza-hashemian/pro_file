@@ -142,12 +142,13 @@ fn run(command: Command) -> Result<bool, Box<dyn Error>> {
             })?;
             line.clear();
             println!(
-                "Done. Copied {} files ({}), {} of them newer versions. {} already up to date, {} links, {} moved to the archive.",
+                "Done. Copied {} files ({}), {} of them newer versions. {} already up to date, {} links, {} moved along, {} moved to the archive.",
                 report.copied,
                 size(report.copied_bytes),
                 report.replaced,
                 report.same,
                 report.links,
+                report.moved,
                 report.archived
             );
             // Notes were part of the plan already.
@@ -194,6 +195,12 @@ fn run(command: Command) -> Result<bool, Box<dyn Error>> {
                 "Restored {} files and {} links.",
                 report.files, report.links
             );
+            if !report.setup.is_empty() {
+                println!("To install what is not in the backup:");
+            }
+            for step in &report.setup {
+                println!("  {}$ {}", step.folder, step.command);
+            }
             show_issues(report.issues.iter());
             return Ok(report.issues.is_empty());
         }
@@ -233,6 +240,7 @@ fn show_plan(plan: &Plan, list: bool) {
                 Action::Same { .. } => "same".into(),
                 Action::MakeDir => "folder".into(),
                 Action::Copy { reason } => format!("copy ({reason:?})").to_lowercase(),
+                Action::Move { from } => format!("move from {from}"),
                 Action::Link => "link".into(),
                 Action::RecordLink => "record link".into(),
             };
@@ -249,6 +257,18 @@ fn show_plan(plan: &Plan, list: bool) {
         plan.same_files,
         plan.gone.iter().filter(|g| !g.is_dir).count()
     );
+    if plan.moved_files > 0 {
+        println!(
+            "{} files only moved in the source. They are moved here too, not copied again.",
+            plan.moved_files
+        );
+    }
+    if !plan.environments.is_empty() {
+        println!(
+            "The libraries of {} Python projects without a list are written down too.",
+            plan.environments.len()
+        );
+    }
     if plan.kept_despite_rules > 0 {
         println!(
             "{} files are now left out by your rules. Their old copies stay in the backup.",
@@ -293,6 +313,7 @@ fn reason(why: &Why) -> String {
         Why::CompareGroup { number, pattern } => {
             format!("compare group {number}, \"{pattern}\"")
         }
+        Why::NotNeeded { pattern } => format!("not_needed \"{pattern}\""),
         Why::VmImage => "virtual machine image".into(),
         Why::Default => "no special rule".into(),
         Why::StateFolder => "belongs to the backup itself".into(),

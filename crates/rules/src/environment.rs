@@ -52,7 +52,13 @@ pub fn installed_libraries(venv: &Path) -> Option<String> {
         .collect();
     lines.sort_by_key(|line| line.to_lowercase());
     lines.dedup();
-    (!lines.is_empty()).then(|| lines.join("\n") + "\n")
+    let config = fs::read_to_string(venv.join("pyvenv.cfg")).unwrap_or_default();
+    let version = config.lines().find_map(|line| {
+        let (key, version) = line.split_once('=')?;
+        matches!(key.trim(), "version" | "version_info").then(|| version.trim())
+    });
+    let head = version.map_or(String::new(), |v| format!("# Python {v}\n"));
+    (!lines.is_empty()).then(|| head + &lines.join("\n") + "\n")
 }
 
 #[cfg(test)]
@@ -72,9 +78,14 @@ mod tests {
             fs::create_dir_all(site.join(format!("{name}.dist-info"))).unwrap();
         }
         fs::write(site.join("mine-0.1.dist-info/direct_url.json"), "{}").unwrap();
+        fs::write(
+            dir.path().join(".venv/pyvenv.cfg"),
+            "home = /usr/bin\nversion = 3.13.5\n",
+        )
+        .unwrap();
         assert_eq!(
             installed_libraries(&dir.path().join(".venv")).unwrap(),
-            "# not from PyPI: mine==0.1\nDjango==5.2\ntyping-extensions==4.15.0\n"
+            "# Python 3.13.5\n# not from PyPI: mine==0.1\nDjango==5.2\ntyping-extensions==4.15.0\n"
         );
         assert!(installed_libraries(dir.path()).is_none());
         assert!(!has_library_list(dir.path()));

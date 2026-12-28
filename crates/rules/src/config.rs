@@ -94,6 +94,8 @@ pub struct Ignore {
     pub rebuildable: Vec<Rebuildable>,
     pub vm_images: VmImages,
     pub always_keep: Vec<String>,
+    /// Never copied, and never asked about again.
+    pub not_needed: Vec<String>,
 }
 
 impl Default for Ignore {
@@ -104,6 +106,7 @@ impl Default for Ignore {
             rebuildable: Rebuildable::ALL.to_vec(),
             vm_images: VmImages::Ask,
             always_keep: vec![".env*".into(), "*.sqlite".into()],
+            not_needed: Vec::new(),
         }
     }
 }

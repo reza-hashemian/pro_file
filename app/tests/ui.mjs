@@ -634,6 +634,34 @@ await check('backup: list, up to date, verify, restore', async () => {
   same(fs.readFileSync(at('پروژه‌ها - restored/pro-file/.env'), 'utf8'), 'KEY');
   await goHome();
 });
+await check('backup: asks about unique files, follows a moved folder, shows install commands', async () => {
+  write('پروژه‌ها/pro-file/.gitignore', 'dist/\n.env\n*.db\n');
+  write('پروژه‌ها/pro-file/local.db', 'only here');
+  write('پروژه‌ها/pro-file/old.db', 'junk');
+  fs.renameSync(at('پروژه‌ها/pro-file/src'), at('پروژه‌ها/pro-file/source'));
+  await quiet();
+  await backupPage();
+  await click(labelled('.backup .btn', 'دیدن تغییرات'));
+  await inPage('ثبت جواب');
+  same(await js(`[...document.querySelectorAll('.questions .choice')].map(n => n.textContent)`), ['pro-file/local.db', 'pro-file/old.db']);
+  expect(!(await js(`!!${labelled('.backup .btn', 'شروع کپی')}`)), 'starts without an answer');
+  await inPage('۱ فایل فقط جابه‌جا شده');
+  await shot('26-backup-asks');
+  await click(`document.querySelectorAll('.questions input')[1]`);
+  await click(labelled('.backup .btn', 'ثبت جواب'));
+  await click(labelled('.backup .btn', 'شروع کپی'));
+  await until(labelled('.note', 'بکاپ تمام شد') + ' != null', 'the end', 40000);
+  expect(has('Backup/projects/pro-file/local.db') && !has('Backup/projects/pro-file/old.db'), 'the answers count');
+  expect(has('Backup/projects/pro-file/source/lib.rs') && !has('Backup/projects/pro-file/src'), 'moved along');
+  await quiet();
+  await backupPage();
+  await click(labelled('.backup .link', 'برگرداندن فایل‌ها'));
+  await click(labelled('.dialog .btn', 'خانه'));
+  await until(labelled('.dialog li', "cd 'pro-file' && npm install") + ' != null', 'the commands');
+  await shot('26-backup-commands');
+  await key('Escape');
+  await quiet();
+});
 await check('backup: own rules file, mistakes, rule tester, draft survives', async () => {
   const rules = fs.readFileSync(at('.config/pro-file/backups/پروژه-ها.toml'), 'utf8').replace(/^name = .*$/m, 'name = "mine"').replace(/^path = .*$/m, `path = ${Q(at('Backup/mine'))}`);
   const file = path.join(work, 'mine.toml');

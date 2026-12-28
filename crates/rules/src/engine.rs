@@ -25,6 +25,9 @@ pub enum Why {
     AlwaysKeep {
         pattern: String,
     },
+    NotNeeded {
+        pattern: String,
+    },
     IgnoreFile {
         #[serde(serialize_with = "lossy")]
         file: PathBuf,
@@ -93,6 +96,7 @@ impl Pattern {
 pub struct Rules {
     config: Config,
     always_keep: Vec<Pattern>,
+    not_needed: Vec<Pattern>,
     compare: Vec<(usize, Pattern, Method)>,
 }
 
@@ -127,12 +131,9 @@ pub enum FolderDecision {
 
 impl Rules {
     pub fn new(config: Config) -> Result<Self, ConfigError> {
-        let always_keep = config
-            .ignore
-            .always_keep
-            .iter()
-            .map(|p| Pattern::new(p))
-            .collect::<Result<_, _>>()?;
+        let patterns = |list: &[String]| list.iter().map(|p| Pattern::new(p)).collect();
+        let always_keep: Result<_, _> = patterns(&config.ignore.always_keep);
+        let not_needed: Result<_, _> = patterns(&config.ignore.not_needed);
         let mut compare = Vec::new();
         for (i, group) in config.compare.iter().enumerate() {
             for raw in &group.patterns {
@@ -141,7 +142,8 @@ impl Rules {
         }
         Ok(Self {
             config,
-            always_keep,
+            always_keep: always_keep?,
+            not_needed: not_needed?,
             compare,
         })
     }
@@ -259,6 +261,12 @@ impl Rules {
             return Decision::Include {
                 method: Method::Hash,
                 why,
+            };
+        }
+        if let Some(p) = self.not_needed.iter().find(|p| p.matches(&rel, name)) {
+            let pattern = p.raw.clone();
+            return Decision::Exclude {
+                why: Why::NotNeeded { pattern },
             };
         }
         if let Some(why) = self.ignored_by(folder, name, false) {

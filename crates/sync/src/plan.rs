@@ -1,12 +1,16 @@
-use pro_file_rules::{GoneFromSource, LinkPolicy, Method, Rules};
+use pro_file_rules::{
+    GoneFromSource, LinkPolicy, Method, Rebuildable, Rules, Why, has_library_list,
+    installed_libraries,
+};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::copy::{hash_file, mtime_ns, sample_file};
 use crate::index::Record;
 use crate::scan::{Entry, EntryKind, Excluded, scan};
+use crate::setup::{Environments, read_environments};
 use crate::worker::{JobError, Token, Worker};
 use crate::{Destination, Error, Issue, IssueKind, names};
 
@@ -45,6 +49,10 @@ pub enum Action {
     MakeDir,
     Copy {
         reason: Reason,
+    },
+    /// Only the name or the folder changed: the stored copy moves along.
+    Move {
+        from: String,
     },
     Link,
     RecordLink,
@@ -106,11 +114,15 @@ pub struct Plan {
     pub copy_files: usize,
     pub copy_bytes: u64,
     pub same_files: usize,
+    pub moved_files: usize,
+    /// Lists of libraries that are new or changed since the last backup.
+    pub environments: Environments,
 }
 
 impl Plan {
     pub fn is_up_to_date(&self) -> bool {
         self.gone.is_empty()
+            && self.environments.is_empty()
             && self
                 .steps
                 .iter()
@@ -144,7 +156,9 @@ pub fn plan(
     };
     planner.note_same_disk();
 
+    let environments = planner.environments(&found.entries, &found.excluded)?;
     let mut out = Plan {
+        environments,
         excluded: found.excluded,
         ..Plan::default()
     };
@@ -285,6 +299,10 @@ pub fn plan(
         }
     }
 
+    if config.safety.gone_from_src != GoneFromSource::Leave {
+        planner.find_moves(&mut out)?;
+        gone_files -= out.moved_files;
+    }
     if !options.allow_mass_removal && config.safety.gone_from_src != GoneFromSource::Leave {
         let has_files = out
             .steps
@@ -323,6 +341,113 @@ impl Planner<'_> {
         };
         self.issues.push(Issue::new(rel, kind, error));
         self.worker.check_alive(rel)
+    }
+
+    /// What is installed in environments that nobody has written down.
+    fn environments(
+        &mut self,
+        entries: &[Entry],
+        excluded: &[Excluded],
+    ) -> Result<Environments, Error> {
+        let stored = read_environments(&self.dest.state);
+        let mut found = Environments::new();
+        let kind = Rebuildable::PythonVenv;
+        for item in excluded {
+            if item.why != (Why::Rebuildable { kind }) {
+                continue;
+            }
+            let project = item.rel.parent().unwrap_or(Path::new(""));
+            let dest = if project.as_os_str().is_empty() {
+                Some("")
+            } else {
+                let folder = entries.iter().find(|e| e.rel == project);
+                folder.map(|e| e.dest.as_str())
+            };
+            // One list for each project, from its first environment.
+            let Some(dest) = dest.filter(|d| !found.contains_key(*d)) else {
+                continue;
+            };
+            let (venv, project) = (self.source.join(&item.rel), self.source.join(project));
+            let list = self.worker.run(move |_| {
+                let known = has_library_list(&project);
+                Ok(if known {
+                    None
+                } else {
+                    installed_libraries(&venv)
+                })
+            });
+            self.worker.check_alive(&item.rel)?;
+            if let Ok(Some(list)) = list {
+                found.insert(dest.into(), list);
+            }
+        }
+        found.retain(|project, list| stored.get(project) != Some(list));
+        Ok(found)
+    }
+
+    /// Pairs new files with stored ones that are gone from the source. The
+    /// content decides; size and time only save us from reading everything.
+    fn find_moves(&mut self, out: &mut Plan) -> Result<(), Error> {
+        let mut lost: HashMap<u64, Vec<(&str, i64, &str)>> = HashMap::new();
+        for gone in &out.gone {
+            if let Some(Record::File {
+                size,
+                mtime_ns,
+                hash: Some(hash),
+                ..
+            }) = self.dest.index.records.get(&gone.dest)
+                && *size > 0
+            {
+                let group = lost.entry(*size).or_default();
+                group.push((&gone.dest, *mtime_ns, hash));
+            }
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+        let mut moved = HashSet::new();
+        for step in &mut out.steps {
+            let new = Action::Copy {
+                reason: Reason::New,
+            };
+            let EntryKind::File { size, mtime_ns, .. } = step.entry.kind else {
+                continue;
+            };
+            let Some(group) = lost.get_mut(&size).filter(|_| step.action == new) else {
+                continue;
+            };
+            let same_time = |time: i64| (time - mtime_ns).abs() <= TIME_SLACK_NS;
+            if !group.iter().any(|(_, time, _)| same_time(*time)) {
+                continue;
+            }
+            let ours = self.read(self.source.join(&step.entry.rel), hash_file);
+            self.worker.check_alive(&step.entry.rel)?;
+            // Unreadable: the copy itself will say so.
+            let Ok(ours) = ours else { continue };
+            let Some(at) = group
+                .iter()
+                .position(|(_, time, hash)| same_time(*time) && *hash == ours)
+            else {
+                continue;
+            };
+            let (from, time, _) = group[at];
+            let stored = self.stat(&self.dest.root.join(from));
+            let untouched = stored.is_ok_and(|meta| {
+                meta.is_some_and(|m| {
+                    m.is_file() && m.len() == size && crate::copy::mtime_ns(&m) == time
+                })
+            });
+            if untouched {
+                group.swap_remove(at);
+                moved.insert(from.to_owned());
+                step.action = Action::Move { from: from.into() };
+                out.copy_files -= 1;
+                out.copy_bytes -= size;
+                out.moved_files += 1;
+            }
+        }
+        out.gone.retain(|g| !moved.contains(&g.dest));
+        Ok(())
     }
 
     fn note_same_disk(&mut self) {

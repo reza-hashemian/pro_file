@@ -14,6 +14,7 @@ ignore_files = [".backupignore"]
 rebuildable  = ["python-venv", "node", "next", "rust", "pycache", "cachedir"]
 vm_images    = "ask"                   # ask, copy, skip
 always_keep  = [".env*", "*.sqlite"]   # kept even when .gitignore says no
+not_needed   = []                      # never copied, never asked about again
 
 # The first group that matches wins. Everything else uses "size+mtime".
 # by = "hash", "sample", "size+mtime", "size" or "skip"

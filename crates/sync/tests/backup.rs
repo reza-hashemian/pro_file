@@ -484,3 +484,81 @@ fn a_person_can_have_the_folder_made() {
     Destination::create(&config).unwrap();
     assert_eq!(Destination::look(&config).unwrap(), (folder, true));
 }
+
+#[test]
+fn a_renamed_folder_is_moved_and_not_copied_again() {
+    let s = Setup::new();
+    for i in 0..30 {
+        s.write(&format!("old name/sub/{i}.txt"), format!("content {i}"));
+    }
+    s.write("other.txt", "same size");
+    s.sync();
+    fs::rename(s.source.join("old name"), s.source.join("new name")).unwrap();
+    // Same size and time as a file that is gone, but other content.
+    let time = s.source.join("other.txt").metadata().unwrap();
+    fs::remove_file(s.source.join("other.txt")).unwrap();
+    s.write("different.txt", "SAME SIZE");
+    set_time(&s.source.join("different.txt"), time.modified().unwrap());
+
+    let plan = s.plan_with(&Options::default());
+    assert_eq!((plan.moved_files, plan.copy_files), (30, 1), "{plan:?}");
+    assert!(
+        plan.blocked.is_none(),
+        "a renamed folder is no mass removal"
+    );
+    let report = s.sync();
+    assert_eq!((report.moved, report.copied, report.archived), (30, 1, 1));
+    assert_eq!(s.stored("new name/sub/7.txt"), "content 7");
+    assert!(!s.has("old name") && s.aside("archive", "old name/sub/7.txt").is_none());
+    assert_eq!(s.aside("archive", "other.txt").unwrap(), "same size");
+    assert!(s.plan_with(&Options::default()).is_up_to_date());
+    let full = Options {
+        full: true,
+        ..Options::default()
+    };
+    assert!(s.plan_with(&full).is_up_to_date(), "the hashes moved along");
+}
+
+#[test]
+fn a_damaged_copy_is_not_moved() {
+    let s = Setup::new();
+    s.write("a.txt", "good");
+    s.sync();
+    fs::rename(s.source.join("a.txt"), s.source.join("b.txt")).unwrap();
+    fs::write(s.dest.join("a.txt"), "evil").unwrap();
+    set_time(
+        &s.dest.join("a.txt"),
+        SystemTime::now() + Duration::from_secs(60),
+    );
+    assert_eq!(s.sync().moved, 0);
+    assert_eq!(s.stored("b.txt"), "good");
+}
+
+#[test]
+fn a_restored_project_knows_its_libraries() {
+    let s = Setup::new();
+    let package = "bot/.venv/lib/python3.13/site-packages/aiogram-3.1.dist-info/METADATA";
+    s.write("bot/main.py", "x");
+    s.write("bot/.venv/pyvenv.cfg", "version = 3.13.5");
+    s.write(package, "x");
+    s.write("web/package.json", "{}");
+    s.write("web/package-lock.json", "{}");
+    s.sync();
+    assert!(!s.has("bot/.venv") && !s.source.join("bot/requirements.txt").exists());
+    assert!(s.plan_with(&Options::default()).is_up_to_date());
+    // Deleting the environment must not delete what is known about it.
+    fs::remove_dir_all(s.source.join("bot/.venv")).unwrap();
+    s.write("bot/main.py", "xy");
+    s.sync();
+
+    let to = s.source.with_file_name("restored");
+    let dest = Destination::open(s.rules().config()).unwrap();
+    let mut worker = Worker::new(Duration::from_secs(5));
+    let report = restore(&dest, &to, &mut worker, &mut |_, _| {}).unwrap();
+    let list = fs::read_to_string(to.join("bot/requirements.txt")).unwrap();
+    assert_eq!(list, "# Python 3.13.5\naiogram==3.1\n");
+    let commands: Vec<_> = report.setup.iter().map(|s| s.command.as_str()).collect();
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert!(commands[0].contains("pip install -r requirements.txt"));
+    assert_eq!(commands[1], "npm ci");
+}

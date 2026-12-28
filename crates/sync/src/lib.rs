@@ -9,6 +9,7 @@ pub mod names;
 mod plan;
 mod restore;
 mod scan;
+mod setup;
 pub mod time;
 mod worker;
 
@@ -19,4 +20,5 @@ pub use index::Record;
 pub use plan::{Action, Blocked, Gone, Options, Plan, Reason, Step, plan};
 pub use restore::{RestoreReport, VerifyReport, restore, verify};
 pub use scan::{Entry, EntryKind, Excluded};
+pub use setup::{Environments, Setup, setup_steps};
 pub use worker::{Brake, JobError, Token, Worker};
