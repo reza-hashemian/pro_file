@@ -228,7 +228,7 @@ function draw() {
   // Someone may be typing meanwhile.
   const next = field && body.querySelector(`[data-keep="${field.dataset.keep}"]`);
   next?.focus();
-  next?.setSelectionRange(from, to);
+  next?.setSelectionRange?.(from, to);
 }
 
 const trouble = error => el('div.problem', { role: 'alert' }, el('b', {}, errorText(error)),
@@ -280,7 +280,7 @@ function changesView(state) {
     oninput: () => { page.message = text.value; send.disabled = !can(); },
     onkeydown: e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && can()) { e.preventDefault(); commit(); } } });
   return [
-    state.files.length ? el('div.commit', {}, text, el('div.acts', {}, send)) : el('p.empty', {}, glyph('check'), t('g-clean')),
+    state.files.length ? el('div.commit', {}, text, el('div.acts', {}, send)) : el('div.all-done', {}, el('i', {}, glyph('check')), el('b', {}, t('g-clean')), el('p', {}, t('g-clean-text'))),
     group('g-conflicts', conflicts, 'conflict'),
     group('g-staged', staged, 'staged', el('button.link', { onclick: () => unstage(staged) }, t('g-unstage-all'))),
     group('g-unstaged', rest, 'unstaged', el('button.link', { onclick: () => stage(rest) }, t('g-stage-all'))),
@@ -492,15 +492,21 @@ function branchesView() {
     el('button.tool', { title: t('g-more-acts'), 'aria-label': t('g-more-acts'), onclick: e => more(b, e) }, glyph('more')));
   const input = el('input', { type: 'text', dir: 'ltr', placeholder: t('g-new-name'), 'aria-label': t('g-new-name'), 'data-keep': 'branch', value: page.name ?? '', oninput: () => { page.name = input.value; },
     onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); make(); } } });
+  // Where the new branch starts: the current one, unless another is chosen.
+  const start = branches.find(b => b.name === page.from) ?? branches.find(b => b.current);
+  const group = (label, all) => all.length > 0 && el('optgroup', { label: t(label) }, all.map(b => el('option', { value: b.name, selected: b === start }, b.name)));
+  const source = el('select', { 'data-keep': 'source', disabled: !!busy, onchange: () => { page.from = source.value; } },
+    !start && el('option', { value: '', selected: true }, t('g-detached')), group('g-here', mine), group('g-there', branches.filter(b => b.remote)));
   const make = async () => {
     const name = input.value.trim();
-    if (name && await work('branch', { name }, t('g-switched', { name })) && page) {
+    if (name && await work('branch', { name, from: source.value }, t('g-switched', { name })) && page) {
       page.name = '';
+      page.from = null;
       draw();
     }
   };
   return [
-    el('div.new-branch', {}, input, button(t('g-new-branch'), make, '', !!busy)),
+    el('div.new-branch', {}, input, el('label', {}, el('span', {}, t('g-from')), source), button(t('g-new-branch'), make, '.main', !!busy)),
     el('h4', {}, `${t('g-here')} (${num(mine.length)})`), ...mine.slice(0, 300).map(row),
     others.length > 0 && el('h4', {}, `${t('g-there')} (${num(others.length)})`), ...others.slice(0, 300).map(row),
   ];

@@ -3597,7 +3597,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-app"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "drag",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "clap",
  "pro-file-rules",
@@ -3623,7 +3623,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-disk"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
  "pro-file-sync",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-files"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "dirs 6.0.0",
@@ -3659,7 +3659,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-rules"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "globset",
  "ignore",
@@ -3672,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-sync"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "age",
  "blake3",

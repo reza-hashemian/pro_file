@@ -31,6 +31,9 @@ struct Ask {
     files: Vec<String>,
     #[serde(default)]
     name: String,
+    /// Where a new branch starts.
+    #[serde(default)]
+    from: String,
     #[serde(default)]
     message: String,
     #[serde(default)]
@@ -543,7 +546,16 @@ impl App {
             }
             "git_branch" => {
                 git.is_name(&ask.name)?;
-                git.run(&["switch", "-c", &ask.name], LOCAL)?;
+                let mut command = vec!["switch", "--no-track", "-c", &ask.name];
+                if !ask.from.is_empty() {
+                    let known = git.branches()?;
+                    let real = |all: &Vec<Value>| all.iter().any(|b| b["name"] == ask.from);
+                    if !known.as_array().is_some_and(real) {
+                        return Err(Failure::new(Code::BadRequest, &top, "no such branch"));
+                    }
+                    command.push(&ask.from);
+                }
+                git.run(&command, LOCAL)?;
             }
             "git_branch_remove" => {
                 git.is_name(&ask.name)?;

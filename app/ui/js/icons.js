@@ -42,7 +42,13 @@ const GLYPHS = {
   videos: line('M2 4h8.5v8H2zM10.5 7 14 5v6l-3.5-2'), disk: line('M2 5.5A1.5 1.5 0 0 1 3.5 4h9A1.5 1.5 0 0 1 14 5.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 10.5zM10.5 8h1'),
   trash: line('M3 4.5h10M6.5 4.5V3h3v1.5M4.2 4.5 5 13.5h6l.8-9M7 7v4M9 7v4'),
 };
-export const glyph = (name, cls) => svg('0 0 16 16', GLYPHS[name], cls);
+export function glyph(name, cls) {
+  const made = svg('0 0 16 16', GLYPHS[name], cls);
+  // Without a style of its own it must not fill the page.
+  made.setAttribute('width', 16);
+  made.setAttribute('height', 16);
+  return made;
+}
 
 const KINDS = {
   image: ['#30a46c', 'png jpg jpeg gif webp bmp svg heic tif tiff ico psd'],

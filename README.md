@@ -35,6 +35,8 @@ Copying a folder full of projects is slow and wasteful: gigabytes of `node_modul
 - **Secrets can be encrypted.** `.env` files and keys are stored in the open [age](https://age-encryption.org) format.
 - **It can be checked.** One click compares the whole backup with its recorded hashes.
 
+Want to write the rules yourself? **[Writing backup rules](docs/rules.md)** explains them with examples.
+
 ## Two panes, tabs and colour tags
 
 <img src="docs/en/panes.webp" width="860" alt="Two folders side by side in the dark theme, with Git marks on projects">

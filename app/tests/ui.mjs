@@ -321,6 +321,7 @@ await check('copy and paste between programs', async () => {
   fs.mkdirSync(at('outside'));
   for (const name of ['from outside.txt', 'cut outside.txt', 'dropped.txt', 'dropped in.txt']) fs.writeFileSync(at(`outside/${name}`), name);
   await goHome();
+  await until(`!!${cell('outside')}`); // It moves the others along.
   await click(cell('song.mp3'));
   await key('Ctrl+C');
   same(await js(`JSON.stringify(${BRIDGE}.clipboard.held)`), JSON.stringify({ paths: [at('song.mp3')], cut: false }));
@@ -895,6 +896,8 @@ await check('git: a dot on projects with unsaved work', async () => {
   write('repos/mine/a.txt');
   git('init', '-q', '-b', 'main');
   await goHome();
+  await until(`!!${cell('repos')}`);
+  await sleep(300); // New folders may still move the others along.
   await click(cell('repos'), { count: 2 });
   await until(`document.querySelector('.badge.changed')?.title.includes('main')`, 'the dot');
   await shot('30-git');
@@ -957,6 +960,14 @@ await check('git: commit, push, history, branches, and the page stays while brow
   await click(labelled('.git .btn:not(:disabled)', 'ساختن شاخه'));
   await until(labelled('.git .branch.on', 'feature/x') + ' != null', 'the new branch');
   git('commit', '-aqm', 'on the side');
+  // From the server's branch while standing on another one.
+  await click(`document.querySelector('.new-branch input')`);
+  await cdp('Input.insertText', { text: 'from-server' });
+  await js(`(() => { const s = document.querySelector('.new-branch select'); s.value = 'origin/main'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await shot('33-git-source');
+  await click(labelled('.git .btn:not(:disabled)', 'ساختن شاخه'));
+  await until(labelled('.git .branch.on', 'from-server') + ' != null', 'the branch from the server');
+  same(git('rev-parse', 'from-server'), git('rev-parse', 'origin/main'));
   await click(labelled('.git .branch .name', 'main'));
   await until(() => git('branch', '--show-current').trim() === 'main', 'switched');
   write('repos/mine/main only.txt');
@@ -967,6 +978,11 @@ await check('git: commit, push, history, branches, and the page stays while brow
   await click(labelled('.menu [role=menuitem]', 'ادغام در main'));
   await click(labelled('.dialog .btn', 'ادغام'));
   await inGit('۳ کامیت پوش نشده');
+  await click(labelled('.git .seg button', 'تغییرات'));
+  await until(`document.querySelector('.all-done svg')?.getBoundingClientRect().width === 46`, 'a tick of a sane size');
+  await sleep(500);
+  await shot('33-git-clean');
+  await click(labelled('.git .seg button', 'شاخه‌ها'));
   await shot('33-git-branches');
   await click(labelled('.git .seg button', 'تاریخچه'));
   await until(`document.querySelectorAll('.commit-row').length === 5`, 'five commits');

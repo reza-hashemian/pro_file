@@ -906,6 +906,22 @@ fn git_page_from_first_commit_to_a_conflict() {
     assert!(ask("git_switch", json!({ "name": "--detach" })).is_err());
     assert!(ask("git_show", json!({ "name": "--output=x" })).is_err());
 
+    // A new branch can start from another one than the current.
+    for from in ["--orphan", "nowhere"] {
+        assert!(ask("git_branch", json!({ "name": "y", "from": from })).is_err());
+    }
+    run(&["commit", "-q", "--allow-empty", "-m", "only here"]);
+    ask("git_branch", json!({ "name": "one" })).unwrap();
+    run(&["switch", "-q", "main"]);
+    run(&["reset", "-q", "--soft", "HEAD~1"]);
+    ask("git_branch", json!({ "name": "two", "from": "one" })).unwrap();
+    let log = ask("git_log", json!({})).unwrap();
+    assert_eq!(log[0]["subject"], "only here");
+    let refs = log[0]["refs"].to_string();
+    assert!(refs.contains("HEAD -> refs/heads/two"), "{refs}");
+    run(&["switch", "-q", "main"]);
+    run(&["branch", "-D", "one", "two"]);
+
     // Both sides change one line.
     run(&["commit", "-qam", "main side"]);
     run(&["switch", "-qc", "side", "HEAD~1"]);

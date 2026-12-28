@@ -102,6 +102,13 @@ jobs:
           exit 1
         env:
           NOTES: |
+            - Copy, paste and drag files to and from other programs
+            - Tools open beside the files and keep their results while you browse
+            - A Git page: changes, commit, push, pull, history as a graph, branches
+            - Disk health, check, repair and surface scan on Windows
+            - Clearer disks in the sidebar, icons in menus
+            - Check for updates on the page About Pro File
+
             | System | File |
             |---|---|
             | Windows | `-setup.exe` or `.msi` |
@@ -116,6 +123,6 @@ jobs:
 
             The app is not signed, so Windows and macOS warn the first time. On macOS: System Settings, Privacy & Security, Open Anyway.
 
-            An early version, tested mostly on Linux: try it on files you have a copy of. Checking and repairing disks works on Linux only.
+            An early version, tested mostly on Linux: try it on files you have a copy of. Checking and repairing disks is new on Windows and not there yet on macOS.
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

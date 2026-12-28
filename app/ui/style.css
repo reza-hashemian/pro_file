@@ -206,7 +206,7 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .file .tool{width:25px;height:25px;flex:none}.file .tool svg{width:14px;height:14px}.file.branch>svg{width:15px;height:15px;color:var(--ink2)}.file.branch.on{background:color-mix(in srgb,var(--accent) 16%,transparent)}.file.branch.on>svg{color:var(--accent)}.file.branch.on .name{font-weight:600}
 .diff{margin:4px 0 10px;border-radius:8px;overflow:auto;max-height:340px;background:var(--field);box-shadow:inset 0 0 0 1px var(--line);font:11.5px/1.55 "JetBrains Mono","DejaVu Sans Mono","Pro File Persian",Consolas,monospace;white-space:pre;tab-size:4;padding:6px 0;text-align:left;user-select:text;-webkit-user-select:text}
 .diff>div{padding:0 10px;width:max-content;min-width:100%}.diff .add{background:color-mix(in srgb,var(--ok) 17%,transparent)}.diff .cut{background:color-mix(in srgb,var(--danger) 15%,transparent)}.diff .at{color:var(--ink2);background:var(--hover)}.diff .spin{margin:8px 12px}
-.dim{color:var(--ink2);font-size:12px}.empty{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--ink2);padding:26px 0}.empty svg{color:var(--ok)}
+.dim{color:var(--ink2);font-size:12px}.empty{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--ink2);padding:26px 0}
 .log{margin:0 -10px}.commit-row{display:flex;align-items:center;gap:8px;width:100%;height:46px;padding:0 10px;text-align:start;border-radius:7px;overflow:hidden}.commit-row:hover{background:var(--hover)}
 .commit-row>span{flex:1;min-width:0;line-height:1.4}.commit-row b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .commit-row small{display:flex;align-items:center;gap:6px;height:18px;overflow:hidden;color:var(--ink2);font-size:11px;white-space:nowrap}.commit-row .pill{height:16px;font-size:10px;padding:0 6px;flex:none;max-width:130px}
@@ -214,7 +214,12 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .lane0{stroke:var(--accent)}circle.lane0{fill:var(--accent)}.lane1{stroke:#c2489b}circle.lane1{fill:#c2489b}.lane2{stroke:var(--ok)}circle.lane2{fill:var(--ok)}.lane3{stroke:var(--watch)}circle.lane3{fill:var(--watch)}.lane4{stroke:#8a63d8}circle.lane4{fill:#8a63d8}.lane5{stroke:var(--danger)}circle.lane5{fill:var(--danger)}
 .graph circle.local{fill:var(--pop)}
 .one h3{margin:0 0 6px;font-size:15px}.one .words{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}.one code{user-select:text;-webkit-user-select:text}.one small{display:flex;flex-wrap:wrap;gap:6px}
-.new-branch{display:flex;gap:8px}.new-branch input{flex:1;min-width:0;height:30px;padding:0 10px}.new-branch .btn{flex:none;height:30px}
+.new-branch{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}.new-branch input{grid-column:1/-1;height:32px;padding:0 10px}.new-branch .btn{height:30px}
+.new-branch label{display:flex;align-items:center;gap:8px;min-width:0;color:var(--ink2);white-space:nowrap}
+.new-branch select{flex:1;min-width:0;height:30px;padding:0 9px;font:inherit;color:var(--ink);background:var(--field);border:0;border-radius:7px;box-shadow:inset 0 0 0 1px var(--line);text-overflow:ellipsis}
+.all-done{display:flex;flex-direction:column;align-items:center;text-align:center;padding:44px 16px}
+.all-done i{display:grid;place-items:center;width:84px;height:84px;margin-bottom:16px;border-radius:50%;color:var(--ok);background:color-mix(in srgb,var(--ok) 15%,transparent)}
+.all-done svg{width:46px;height:46px}.all-done b{font-size:15px}.all-done p{margin:4px 0 0;color:var(--ink2)}
 .git>.wait>svg{width:34px;height:34px;margin:0 auto 12px}
 
 /* about */
@@ -242,6 +247,8 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 @media (prefers-reduced-motion:no-preference){
   .menu,.box{animation:rise .13s ease-out}#panel>.health{animation:fade .16s ease-out}
   @keyframes rise{from{opacity:0;transform:translateY(-5px) scale(.985)}}
+  .all-done path{stroke-dasharray:18;animation:tick .35s .05s ease-out backwards}
+  @keyframes tick{from{stroke-dashoffset:18}}
   @keyframes fade{from{opacity:.25}}
 }
 
