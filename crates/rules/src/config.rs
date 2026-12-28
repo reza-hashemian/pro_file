@@ -68,6 +68,8 @@ pub struct Config {
     pub links: Links,
     #[serde(default)]
     pub safety: Safety,
+    #[serde(default)]
+    pub encrypt: Encrypt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +161,30 @@ impl Default for Links {
             unsupported: LinkPolicy::Record,
         }
     }
+}
+
+/// Files stored so that only a password opens them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Encrypt {
+    #[serde(rename = "match")]
+    pub patterns: Vec<String>,
+    /// Names the key of the backup. Written when the password is set.
+    pub key: Option<String>,
+}
+
+impl Encrypt {
+    /// Suggested to someone who turns this on.
+    pub const USUAL: [&str; 8] = [
+        ".env*",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx",
+        "*.jks",
+        "id_rsa",
+        "id_ed25519",
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use crate::index::Index;
-use crate::{Error, Refusal, copy};
+use crate::{Error, Key, Record, Refusal, copy, seal};
 
 #[derive(Serialize, Deserialize)]
 struct State {
@@ -14,6 +14,8 @@ struct State {
 }
 
 const FORMAT: u32 = 1;
+/// With encrypted files. Programs that do not know them must keep out.
+const FORMAT_SEALED: u32 = 2;
 
 /// What the destination disk can do, found by trying.
 #[derive(Debug, Clone, Serialize)]
@@ -109,11 +111,11 @@ fn read_state(state: &Path) -> Result<State, Error> {
     let text = fs::read_to_string(&path).map_err(Error::io(&path))?;
     let parsed: State = serde_json::from_str(&text)
         .map_err(|e| Error::Refused(Refusal::Unknown, format!("{}: {e}", path.display())))?;
-    if parsed.format != FORMAT {
+    if ![FORMAT, FORMAT_SEALED].contains(&parsed.format) {
         return refuse(
             Refusal::Unknown,
             format!(
-                "this backup uses format {}, but this program knows format {FORMAT}",
+                "this backup uses format {}, but this program knows format {FORMAT_SEALED}",
                 parsed.format
             ),
         );
@@ -227,6 +229,29 @@ impl Destination {
             state,
             _lock: lock,
         })
+    }
+
+    /// Gives this backup a key locked with `password`, or checks the password of
+    /// the key it has. Returns the name of the key, for the rules file.
+    pub fn set_password(&self, password: &str) -> Result<String, Error> {
+        let key = seal::make_key(&self.state, password)?;
+        let state = State {
+            format: FORMAT_SEALED,
+            ..read_state(&self.state)?
+        };
+        let text = serde_json::to_vec_pretty(&state).expect("plain data");
+        seal::write_whole(&self.state, "state.json", &text)?;
+        Ok(key)
+    }
+
+    pub fn unlock(&self, password: &str) -> Result<Key, Error> {
+        seal::open_key(&self.state, password)
+    }
+
+    /// Whether a restore needs the password.
+    pub fn is_locked(&self) -> bool {
+        let sealed = |r: &Record| matches!(r, Record::File { sealed, .. } if sealed.is_some());
+        self.index.records.values().any(sealed)
     }
 
     pub fn records(&self) -> impl Iterator<Item = (&str, &crate::Record)> {

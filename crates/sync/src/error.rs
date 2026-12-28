@@ -19,6 +19,12 @@ pub enum Refusal {
     Unknown,
     NotEmpty,
     InsideBackup,
+    /// Files are to be encrypted, but no password was set.
+    NoKey,
+    WrongPassword,
+    ShortPassword,
+    /// The backup holds encrypted files; opening them takes the password.
+    Locked,
     /// The plan itself says no.
     Blocked,
 }

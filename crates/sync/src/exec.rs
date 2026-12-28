@@ -9,6 +9,7 @@ use crate::copy::{copy_to_temp, flush_disk, make_link, mtime_ns, remove_tree, se
 use crate::index::Record;
 use crate::plan::{Action, Plan, Step};
 use crate::scan::EntryKind;
+use crate::seal::{Lock, is_sealed, open_lock, seal_to_temp};
 use crate::setup::{read_environments, write_environments};
 use crate::worker::{JobError, Worker};
 use crate::{Destination, Error, Issue, IssueKind, Refusal, names, time};
@@ -53,6 +54,7 @@ struct Run<'a> {
     /// `versions/<stamp>` and `archive/<stamp>` of this run.
     versions: PathBuf,
     archive: PathBuf,
+    lock: Option<Lock>,
     /// The run before this one was cut off.
     distrust: bool,
     report: Report,
@@ -74,8 +76,14 @@ pub fn execute(
     let source = &rules.config().source;
     let (versions, archive) = new_run_folders(&dest.state);
     let distrust = dest.index.unfinished;
+    let encrypt = &rules.config().encrypt;
+    let lock = match encrypt.patterns.is_empty() {
+        true => None,
+        false => Some(open_lock(&dest.state, encrypt.key.as_deref())?),
+    };
     dest.index.mark_unfinished(true)?;
     let mut run = Run {
+        lock,
         distrust,
         dest,
         worker,
@@ -124,6 +132,7 @@ pub fn execute(
         }
         run.save_sometimes()?;
     }
+    run.seal_old_versions(rules)?;
     if !plan.environments.is_empty() {
         let state = &run.dest.state;
         let mut all = read_environments(state);
@@ -251,14 +260,24 @@ impl Run<'_> {
                 self.dest.index.set(dest_path, record);
                 self.report.links += 1;
             }
-            (Action::Copy { .. }, EntryKind::File { mode, .. }) => {
+            (Action::Copy { .. }, EntryKind::File { mode, seal, .. }) => {
+                let lock = self.lock.clone().filter(|_| *seal);
+                if *seal && lock.is_none() {
+                    return Err(JobError::Io(io::Error::other("no key to encrypt with")));
+                }
                 let from = source.join(&step.entry.rel);
                 let tmp = self.dest.state.join("tmp").join(format!(
                     "{}.part",
                     self.report.copied + self.report.issues.len()
                 ));
-                let (copied, stored_time, had_old) = self.worker.run(move |token| {
-                    let copied = copy_to_temp(&from, &tmp, token)?;
+                let (copied, sealed, stored_time, had_old) = self.worker.run(move |token| {
+                    let (copied, sealed) = match &lock {
+                        Some(lock) => {
+                            let (copied, sealed) = seal_to_temp(&from, &tmp, lock, token)?;
+                            (copied, Some(sealed))
+                        }
+                        None => (copy_to_temp(&from, &tmp, token)?, None),
+                    };
                     let had_old = token.commit(|| {
                         let had_old = exists(&target)?;
                         let keep_old = had_old && replaced == Replaced::Versions;
@@ -273,7 +292,8 @@ impl Run<'_> {
                         })?;
                         Ok(had_old)
                     })?;
-                    Ok((copied, mtime_ns(&target.symlink_metadata()?), had_old))
+                    let time = mtime_ns(&target.symlink_metadata()?);
+                    Ok((copied, sealed, time, had_old))
                 })?;
                 self.report.copied += 1;
                 self.report.copied_bytes += copied.size;
@@ -285,6 +305,7 @@ impl Run<'_> {
                     mode: *mode,
                     hash: Some(copied.hash),
                     sample: None,
+                    sealed,
                 };
                 self.dest.index.set(dest_path, record);
             }
@@ -319,6 +340,51 @@ impl Run<'_> {
         self.report.archived += usize::from(moved);
         self.dest.index.remove(dest_path);
         self.unsaved_files += 1;
+        Ok(())
+    }
+
+    /// Older copies from before the encryption would give the secrets away.
+    fn seal_old_versions(&mut self, rules: &Rules) -> Result<(), Error> {
+        let Some(lock) = self.lock.clone() else {
+            return Ok(());
+        };
+        let state = self.dest.state.clone();
+        let mut open = Vec::new();
+        for kind in ["versions", "archive"] {
+            let runs = fs::read_dir(state.join(kind)).into_iter().flatten();
+            for run in runs.flatten().map(|r| r.path()) {
+                let mut stack = vec![run.clone()];
+                while let Some(dir) = stack.pop() {
+                    for item in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                        let path = item.path();
+                        let Ok(what) = item.file_type() else { continue };
+                        if what.is_dir() {
+                            stack.push(path);
+                        } else if what.is_file()
+                            && let Ok(rel) = path.strip_prefix(&run)
+                            && let Some(rel) = names::decode_path(&rel.to_string_lossy())
+                            && rules.seals(&rel)
+                        {
+                            open.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        let tmp = state.join("tmp").join("old.part");
+        for path in open {
+            let (lock, tmp, at) = (lock.clone(), tmp.clone(), path.clone());
+            let done = self.worker.run(move |token| {
+                if is_sealed(&at)? {
+                    return Ok(());
+                }
+                seal_to_temp(&at, &tmp, &lock, token)?;
+                fs::rename(&tmp, &at)
+            });
+            if let Err(error) = done {
+                self.failed(&path, error)?;
+            }
+        }
         Ok(())
     }
 

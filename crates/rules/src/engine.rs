@@ -97,6 +97,7 @@ pub struct Rules {
     config: Config,
     always_keep: Vec<Pattern>,
     not_needed: Vec<Pattern>,
+    encrypt: Vec<Pattern>,
     compare: Vec<(usize, Pattern, Method)>,
 }
 
@@ -134,6 +135,7 @@ impl Rules {
         let patterns = |list: &[String]| list.iter().map(|p| Pattern::new(p)).collect();
         let always_keep: Result<_, _> = patterns(&config.ignore.always_keep);
         let not_needed: Result<_, _> = patterns(&config.ignore.not_needed);
+        let encrypt: Result<_, _> = patterns(&config.encrypt.patterns);
         let mut compare = Vec::new();
         for (i, group) in config.compare.iter().enumerate() {
             for raw in &group.patterns {
@@ -144,8 +146,15 @@ impl Rules {
             config,
             always_keep: always_keep?,
             not_needed: not_needed?,
+            encrypt: encrypt?,
             compare,
         })
+    }
+
+    /// Whether this file is stored encrypted.
+    pub fn seals(&self, rel: &Path) -> bool {
+        let name = rel.file_name().unwrap_or_default();
+        self.encrypt.iter().any(|p| p.matches(rel, name))
     }
 
     pub fn config(&self) -> &Config {

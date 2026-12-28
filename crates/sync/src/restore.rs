@@ -3,12 +3,14 @@ use serde::Serialize;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::copy::{copy_to_temp, hash_file, make_link, set_mode};
 use crate::index::Record;
+use crate::seal::unseal;
 use crate::setup::{Setup, read_environments, setup_steps};
 use crate::worker::{JobError, Worker};
-use crate::{Destination, Error, Issue, IssueKind, Refusal, names};
+use crate::{Destination, Error, Issue, IssueKind, Key, Refusal, names};
 
 #[derive(Debug, Default, Serialize)]
 pub struct RestoreReport {
@@ -55,9 +57,16 @@ fn original(path: &str) -> Option<PathBuf> {
 pub fn restore(
     dest: &Destination,
     to: &Path,
+    key: Option<Key>,
     worker: &mut Worker,
     on_progress: &mut dyn FnMut(usize, usize),
 ) -> Result<RestoreReport, Error> {
+    if key.is_none() && dest.is_locked() {
+        return Err(Error::Refused(
+            Refusal::Locked,
+            "some files are encrypted, so the password is needed".into(),
+        ));
+    }
     if to.exists() && fs::read_dir(to).map_err(Error::io(to))?.next().is_some() {
         return Err(Error::Refused(
             Refusal::NotEmpty,
@@ -79,6 +88,7 @@ pub fn restore(
         ));
     }
 
+    let key = key.map(Arc::new);
     let mut report = RestoreReport::default();
     let total = dest.index.records.len();
     let mut dirs = Vec::new();
@@ -103,14 +113,24 @@ pub fn restore(
                 to_dir,
                 ..
             } => links.push((path, target, points_to, *to_dir)),
-            Record::File { mode, hash, .. } => {
+            Record::File {
+                mode, hash, sealed, ..
+            } => {
                 let from = dest.root.join(path);
                 let out = target.clone();
-                match worker.run(move |token| copy_to_temp(&from, &out, token)) {
-                    Ok(copied) => {
+                let (key, sealed) = (key.clone(), sealed.clone());
+                let done = worker.run(move |token| match (sealed, key) {
+                    (Some(sealed), Some(key)) => {
+                        unseal(&from, &out, &key, sealed.mtime_ns, token).map(|()| None)
+                    }
+                    _ => copy_to_temp(&from, &out, token).map(|copied| Some(copied.hash)),
+                });
+                match done {
+                    Ok(found) => {
                         set_mode(&target, *mode);
                         report.files += 1;
-                        if hash.as_ref().is_some_and(|h| *h != copied.hash) {
+                        // Damage in an encrypted file is an error of its own.
+                        if found.is_some() && hash.is_some() && found != *hash {
                             report.issues.push(Issue::new(
                                 path,
                                 IssueKind::Damaged,

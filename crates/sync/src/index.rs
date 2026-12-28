@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::Error;
+use crate::{Error, Sealed};
 
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
@@ -24,6 +24,9 @@ pub enum Record {
         mode: Option<u32>,
         hash: Option<String>,
         sample: Option<String>,
+        /// Set for encrypted files. The rest then describes the encrypted copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<Sealed>,
     },
     Link {
         target: String,

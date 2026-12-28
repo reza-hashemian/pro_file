@@ -41,6 +41,12 @@ pub enum Code {
     /// The file is not in the folder that is backed up.
     Outside,
     PlanGone,
+    /// Files are to be encrypted, but the backup has no key yet.
+    NoKey,
+    WrongPassword,
+    ShortPassword,
+    /// Encrypted files need the password.
+    Locked,
     DiskStuck,
     DiskLost,
     Cancelled,

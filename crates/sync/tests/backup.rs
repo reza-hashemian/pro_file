@@ -393,7 +393,7 @@ fn restore_gives_back_the_original() {
     let back = s.source.with_file_name("back");
     let dest = Destination::open_existing(&s.dest).unwrap();
     let mut worker = Worker::new(Duration::from_secs(5));
-    let report = restore(&dest, &back, &mut worker, &mut |_, _| {}).unwrap();
+    let report = restore(&dest, &back, None, &mut worker, &mut |_, _| {}).unwrap();
     assert!(report.issues.is_empty(), "{:?}", report.issues);
     let read = |rel: &str| fs::read_to_string(back.join(rel)).unwrap();
     assert_eq!(
@@ -413,7 +413,7 @@ fn restore_gives_back_the_original() {
         .permissions()
         .mode();
     assert_eq!(mode, original);
-    assert!(restore(&dest, &back, &mut worker, &mut |_, _| {}).is_err());
+    assert!(restore(&dest, &back, None, &mut worker, &mut |_, _| {}).is_err());
 }
 
 /// Cancels when the run reaches a file with this name.
@@ -554,11 +554,137 @@ fn a_restored_project_knows_its_libraries() {
     let to = s.source.with_file_name("restored");
     let dest = Destination::open(s.rules().config()).unwrap();
     let mut worker = Worker::new(Duration::from_secs(5));
-    let report = restore(&dest, &to, &mut worker, &mut |_, _| {}).unwrap();
+    let report = restore(&dest, &to, None, &mut worker, &mut |_, _| {}).unwrap();
     let list = fs::read_to_string(to.join("bot/requirements.txt")).unwrap();
     assert_eq!(list, "# Python 3.13.5\naiogram==3.1\n");
     let commands: Vec<_> = report.setup.iter().map(|s| s.command.as_str()).collect();
     assert_eq!(commands.len(), 2, "{commands:?}");
     assert!(commands[0].contains("pip install -r requirements.txt"));
     assert_eq!(commands[1], "npm ci");
+}
+
+/// Every file of the destination that holds this text, the index included.
+fn leaks(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for item in fs::read_dir(dir).unwrap().flatten() {
+        let path = item.path();
+        if item.file_type().unwrap().is_dir() {
+            found.extend(leaks(&path, text));
+        } else if item.file_type().unwrap().is_file() {
+            let bytes = fs::read(&path).unwrap();
+            if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+impl Setup {
+    fn encrypt(&mut self, password: &str) {
+        let dest = Destination::open(self.rules().config()).unwrap();
+        let key = dest.set_password(password).unwrap();
+        self.extra = format!("[encrypt]\nmatch=['.env*']\nkey='{key}'");
+    }
+}
+
+#[test]
+fn secrets_are_unreadable_in_the_backup_and_come_back() {
+    let mut s = Setup::new();
+    s.write("app/.env", "TOKEN=first-secret");
+    s.write("app/main.py", "x");
+    s.sync();
+    s.write("app/.env", "TOKEN=other-secret!");
+    s.sync();
+    assert_eq!(
+        leaks(&s.dest, "secret").len(),
+        2,
+        "readable, one old version"
+    );
+
+    s.encrypt("a long password");
+    let report = s.sync();
+    assert_eq!((report.copied, report.issues.len()), (1, 1), "{report:?}");
+    assert_eq!(leaks(&s.dest, "secret"), Vec::<PathBuf>::new());
+    assert!(s.plan_with(&Options::default()).is_up_to_date());
+    s.write("app/.env", "TOKEN=third-secret-value");
+    fs::set_permissions(s.source.join("app/.env"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(s.sync().copied, 1);
+    assert_eq!(leaks(&s.dest, "secret"), Vec::<PathBuf>::new());
+
+    let rules = s.rules();
+    let dest = Destination::open(rules.config()).unwrap();
+    let mut worker = Worker::new(Duration::from_secs(5));
+    let to = s.source.with_file_name("back");
+    let refused = |r: Result<RestoreReport, Error>| match r {
+        Err(Error::Refused(why, _)) => why,
+        other => panic!("{other:?}"),
+    };
+    let blind = restore(&dest, &to, None, &mut worker, &mut |_, _| {});
+    assert_eq!(refused(blind), Refusal::Locked);
+    assert!(!to.exists());
+    assert!(matches!(
+        dest.unlock("a wrong password"),
+        Err(Error::Refused(Refusal::WrongPassword, _))
+    ));
+    assert_eq!(
+        verify(&dest, &mut worker, &mut |_, _| {}).unwrap().good,
+        2,
+        "checking needs no password"
+    );
+    let key = dest.unlock("a long password").unwrap();
+    let report = restore(&dest, &to, Some(key), &mut worker, &mut |_, _| {}).unwrap();
+    assert!(report.issues.is_empty(), "{report:?}");
+    let (old, new) = (s.source.join("app/.env"), to.join("app/.env"));
+    assert_eq!(fs::read(&old).unwrap(), fs::read(&new).unwrap());
+    let (old, new) = (old.metadata().unwrap(), new.metadata().unwrap());
+    assert_eq!(old.modified().unwrap(), new.modified().unwrap());
+    assert_eq!(new.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_damaged_or_foreign_key_never_costs_a_secret() {
+    let mut s = Setup::new();
+    s.write(".env", "TOKEN=secret");
+    s.encrypt("a long password");
+    s.sync();
+    let state = s.dest.join(".backup-state");
+    // Asking again keeps the key, and does not take another password.
+    let locked = fs::read(state.join("key.age")).unwrap();
+    {
+        let dest = Destination::open(s.rules().config()).unwrap();
+        assert!(dest.set_password("another password").is_err());
+        dest.set_password("a long password").unwrap();
+    }
+    assert_eq!(fs::read(state.join("key.age")).unwrap(), locked);
+
+    // Damage in the stored file is seen by reading it, and repaired.
+    let stored = s.dest.join(".env");
+    let mut bytes = fs::read(&stored).unwrap();
+    let time = stored.metadata().unwrap().modified().unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&stored, bytes).unwrap();
+    set_time(&stored, time);
+    let full = Options {
+        full: true,
+        ..Options::default()
+    };
+    assert_eq!(s.try_sync(&full).unwrap().copied, 1);
+    assert!(s.plan_with(&full).is_up_to_date());
+
+    // Someone puts their own key there: nothing is encrypted for them.
+    let other = Setup::new();
+    let theirs = Destination::open(other.rules().config()).unwrap();
+    theirs.set_password("their password").unwrap();
+    fs::copy(
+        other.dest.join(".backup-state/key.pub"),
+        state.join("key.pub"),
+    )
+    .unwrap();
+    s.write(".env", "TOKEN=new-secret");
+    match s.try_sync(&Options::default()) {
+        Err(Error::Refused(why, _)) => assert_eq!(why, Refusal::NoKey),
+        other => panic!("{other:?}"),
+    }
+    assert!(leaks(&s.dest, "new-secret").is_empty());
 }

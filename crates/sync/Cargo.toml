@@ -13,6 +13,7 @@ thiserror.workspace = true
 blake3 = { version = "1", features = ["pure"] }
 redb = "3"
 fs4 = "0.13"
+age = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -35,3 +35,6 @@ replaced      = "versions"   # versions, overwrite
 gone_from_src = "archive"    # archive, leave, delete
 keep_days     = 30           # 0 keeps old versions forever
 stall_seconds = 20
+
+# [encrypt] is written when you set a password in the window or with
+# `pro-file-cli encrypt rules.toml`.

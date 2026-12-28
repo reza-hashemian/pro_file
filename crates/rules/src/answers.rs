@@ -48,6 +48,22 @@ pub fn decide(text: &str, keep: &[&Path], drop: &[&Path]) -> Result<String, Conf
     Ok(text)
 }
 
+/// Which files are encrypted, and with which key.
+pub fn encrypt(text: &str, patterns: &[String], key: &str) -> Result<String, ConfigError> {
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| ConfigError::Invalid(e.to_string()))?;
+    let part = doc.entry("encrypt").or_insert_with(table);
+    let part = part
+        .as_table_like_mut()
+        .ok_or_else(|| ConfigError::Invalid("`encrypt` does not look as expected".into()))?;
+    part.insert("match", value(patterns.iter().collect::<Array>()));
+    part.insert("key", value(key));
+    let text = doc.to_string();
+    Config::parse(&text)?;
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

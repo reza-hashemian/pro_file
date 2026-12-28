@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use pro_file_rules::{Config, Decision, Rules, Why};
+use pro_file_rules::{Config, Decision, Encrypt, Rules, Why};
 use pro_file_sync::{
     Action, Destination, Issue, Options, Plan, Worker, execute, plan, restore, verify,
 };
@@ -48,6 +48,12 @@ enum Command {
         /// Go on even if most files disappeared from the source
         #[arg(long)]
         allow_mass_removal: bool,
+    },
+    /// Set a password and store sensitive files encrypted from now on
+    Encrypt {
+        rules: PathBuf,
+        /// Which files; without it `.env*`, keys and certificates
+        patterns: Vec<String>,
     },
     /// Tell which rule decides about a file
     Explain { rules: PathBuf, file: PathBuf },
@@ -155,6 +161,26 @@ fn run(command: Command) -> Result<bool, Box<dyn Error>> {
             show_issues(report.issues.iter().filter(|i| !i.kind.is_note()));
             return Ok(report.is_complete());
         }
+        Command::Encrypt { rules, patterns } => {
+            let text = std::fs::read_to_string(&rules)?;
+            let config = Config::parse(&text)?;
+            let dest = Destination::open(&config)?;
+            println!("Without this password nobody can open these files, and nobody can reset it.");
+            let password = rpassword::prompt_password("Password: ")?;
+            if password != rpassword::prompt_password("Again: ")? {
+                return Err("the two passwords are not the same".into());
+            }
+            let key = dest.set_password(&password)?;
+            let patterns = match (patterns.is_empty(), config.encrypt.patterns.is_empty()) {
+                (false, _) => patterns,
+                (true, false) => config.encrypt.patterns,
+                (true, true) => Encrypt::USUAL.map(String::from).to_vec(),
+            };
+            let part = rules.with_extension("part");
+            std::fs::write(&part, pro_file_rules::encrypt(&text, &patterns, &key)?)?;
+            std::fs::rename(&part, &rules)?;
+            println!("The next sync encrypts: {}", patterns.join(" "));
+        }
         Command::Explain { rules, file } => {
             let rules = load(&rules)?;
             let rel = file.strip_prefix(&rules.config().source).unwrap_or(&file);
@@ -187,7 +213,11 @@ fn run(command: Command) -> Result<bool, Box<dyn Error>> {
             let dest = Destination::open_existing(&backup)?;
             let mut line = Progress::new();
             let mut worker = Worker::new(Duration::from_secs(20));
-            let report = restore(&dest, &to, &mut worker, &mut |i, n| {
+            let key = match dest.is_locked() {
+                true => Some(dest.unlock(&rpassword::prompt_password("Password: ")?)?),
+                false => None,
+            };
+            let report = restore(&dest, &to, key, &mut worker, &mut |i, n| {
                 line.show(|| format!("{i}/{n}"))
             })?;
             line.clear();

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::copy::{hash_file, mtime_ns, sample_file};
 use crate::index::Record;
 use crate::scan::{Entry, EntryKind, Excluded, scan};
+use crate::seal::open_lock;
 use crate::setup::{Environments, read_environments};
 use crate::worker::{JobError, Token, Worker};
 use crate::{Destination, Error, Issue, IssueKind, names};
@@ -35,6 +36,8 @@ pub enum Reason {
     Damaged,
     /// The stored copy could not be read.
     Unreadable,
+    /// Stored readable until now, encrypted from now on.
+    Unsealed,
     /// A file became a folder, a link, or the other way round.
     KindChanged,
 }
@@ -146,6 +149,9 @@ pub fn plan(
     on_progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Plan, Error> {
     let config = rules.config();
+    if !config.encrypt.patterns.is_empty() {
+        open_lock(&dest.state, config.encrypt.key.as_deref())?;
+    }
     let found = scan(rules, &dest.caps, worker)?;
     let mut planner = Planner {
         dest,
@@ -410,7 +416,13 @@ impl Planner<'_> {
             let new = Action::Copy {
                 reason: Reason::New,
             };
-            let EntryKind::File { size, mtime_ns, .. } = step.entry.kind else {
+            let EntryKind::File {
+                size,
+                mtime_ns,
+                seal: false,
+                ..
+            } = step.entry.kind
+            else {
                 continue;
             };
             let Some(group) = lost.get_mut(&size).filter(|_| step.action == new) else {
@@ -500,11 +512,15 @@ impl Planner<'_> {
             mtime_ns: time,
             mode,
             method,
+            seal,
         } = entry.kind
         else {
             unreachable!("only called for files")
         };
         let copy = |reason| Ok(Some(Action::Copy { reason }));
+        if seal {
+            return self.compare_sealed(entry, stored).map(Some);
+        }
         if stored.len() != size {
             return copy(Reason::Size);
         }
@@ -576,8 +592,66 @@ impl Planner<'_> {
             mode,
             hash,
             sample,
+            sealed: None,
         };
         Ok(Some(self.same(&entry.dest, record)))
+    }
+
+    /// The copy is unreadable by design, so what was noted about its source counts.
+    fn compare_sealed(
+        &mut self,
+        entry: &Entry,
+        stored: &std::fs::Metadata,
+    ) -> Result<Action, Error> {
+        let copy = |reason| Ok(Action::Copy { reason });
+        let known = self.dest.index.records.get(&entry.dest).cloned();
+        let EntryKind::File {
+            size,
+            mtime_ns: time,
+            mode,
+            ..
+        } = entry.kind
+        else {
+            unreachable!("only called for files")
+        };
+        let Some(Record::File {
+            size: stored_size,
+            mtime_ns: stored_time,
+            hash: Some(hash),
+            sealed: Some(sealed),
+            ..
+        }) = known
+        else {
+            return copy(Reason::Unsealed);
+        };
+        if sealed.size != size {
+            return copy(Reason::Size);
+        }
+        if sealed.mtime_ns != time {
+            return copy(Reason::Time);
+        }
+        if (stored.len(), mtime_ns(stored)) != (stored_size, stored_time) {
+            return copy(Reason::Damaged);
+        }
+        if self.options.full || self.dest.index.unfinished {
+            match self.read(self.dest.root.join(&entry.dest), hash_file) {
+                Ok(found) if found == hash => {}
+                Ok(_) => return copy(Reason::Damaged),
+                Err(error) => {
+                    self.report(&entry.rel, error)?;
+                    return copy(Reason::Unreadable);
+                }
+            }
+        }
+        let record = Record::File {
+            size: stored_size,
+            mtime_ns: stored_time,
+            mode,
+            hash: Some(hash),
+            sample: None,
+            sealed: Some(sealed),
+        };
+        Ok(self.same(&entry.dest, record))
     }
 
     fn still_in_source(&mut self, dest: &str) -> Result<Option<bool>, Error> {

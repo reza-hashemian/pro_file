@@ -1,6 +1,6 @@
 //! The backup page: rules files kept for the window, plans, runs, and the rule tester.
 
-use pro_file_rules::{Config, ConfigError, Decision, Rules, Why, decide, rules_for};
+use pro_file_rules::{Config, ConfigError, Decision, Rules, Why, decide, encrypt, rules_for};
 use pro_file_sync::{
     self as sync, Action, Brake, Destination, Issue, IssueKind, Options, Plan, Refusal, Worker,
 };
@@ -69,6 +69,15 @@ pub struct Look {
 pub struct Rebuild {
     id: String,
     to: String,
+    /// Only for backups with encrypted files.
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Encrypt {
+    id: String,
+    patterns: Vec<String>,
+    password: String,
 }
 
 /// A plan the person is looking at. Exactly this one runs when they agree.
@@ -87,6 +96,8 @@ struct Entry {
     source: Option<String>,
     to: Option<String>,
     ready: bool,
+    /// What is stored encrypted; empty when nothing is.
+    encrypt: Vec<String>,
     problem: Option<Failure>,
     /// What the last run reported, with its time.
     last: Option<Value>,
@@ -108,6 +119,10 @@ impl From<sync::Error> for Failure {
                     Refusal::Unknown => Code::BadBackup,
                     Refusal::NotEmpty => Code::NotEmpty,
                     Refusal::InsideBackup => Code::IntoItself,
+                    Refusal::NoKey => Code::NoKey,
+                    Refusal::WrongPassword => Code::WrongPassword,
+                    Refusal::ShortPassword => Code::ShortPassword,
+                    Refusal::Locked => Code::Locked,
                     Refusal::Blocked => Code::Other,
                 },
                 Path::new(""),
@@ -213,6 +228,7 @@ impl Shelf {
             source: None,
             to: None,
             ready: false,
+            encrypt: Vec::new(),
             problem: None,
             last,
         };
@@ -225,6 +241,7 @@ impl Shelf {
         };
         let config = rules.config();
         entry.name.clone_from(&config.name);
+        entry.encrypt.clone_from(&config.encrypt.patterns);
         entry.source = Some(token_of(&config.source));
         entry.to = Some(token_of(&config.destination.path));
         match Destination::look(config) {
@@ -392,6 +409,16 @@ impl App {
                 shelf.save(Some(answers.id), &text)?;
                 Ok(Value::Null)
             }
+            "backup_encrypt" => {
+                let ask: Encrypt = args(input)?;
+                self.drop_plan();
+                let text = shelf.text(&ask.id)?;
+                let config = parse(&text)?.config().clone();
+                Destination::create(&config)?;
+                let key = Destination::open(&config)?.set_password(&ask.password)?;
+                shelf.save(Some(ask.id), &encrypt(&text, &ask.patterns, &key)?)?;
+                Ok(Value::Null)
+            }
             "backup_test" => test_rules(&args(input)?),
             "backup_prepare" => {
                 let rules = parse(&shelf.text(&args::<Id>(input)?.id)?)?;
@@ -553,6 +580,15 @@ impl App {
         self.drop_plan();
         let rules = parse(&shelf.text(&input.id)?)?;
         let dest = Destination::open(rules.config())?;
+        let password = input.password.as_deref();
+        // Told here, before anything is made.
+        let key = match password {
+            Some(password) if dest.is_locked() => Some(dest.unlock(password)?),
+            None if dest.is_locked() => {
+                return Err(Failure::new(Code::Locked, &dest.root, "password needed"));
+            }
+            _ => None,
+        };
         let to = path_of(&input.to)?;
         let name = format!(
             "{} - restored",
@@ -560,7 +596,7 @@ impl App {
         );
         let to = crate::free_name(&to.join(name));
         self.backup_job("restore", &input.id, STALL, move |_, worker, meter| {
-            let report = sync::restore(&dest, &to, worker, &mut |i, n| meter.count(i, n))?;
+            let report = sync::restore(&dest, &to, key, worker, &mut |i, n| meter.count(i, n))?;
             Ok(json!({
                 "to": token_of(&to), "files": report.files, "links": report.links,
                 "setup": report.setup,

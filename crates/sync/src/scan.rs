@@ -21,6 +21,9 @@ pub enum EntryKind {
         mtime_ns: i64,
         mode: Option<u32>,
         method: Method,
+        /// Stored encrypted.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        seal: bool,
     },
     /// `target` is stored in the escaped form of [`names::encode`]'s `%XX`.
     Link {
@@ -222,6 +225,7 @@ impl Scanner<'_> {
                         mtime_ns,
                         mode,
                         method,
+                        seal: self.rules.seals(&rel),
                     };
                     (kind, decision)
                 }

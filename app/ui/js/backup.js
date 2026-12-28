@@ -80,12 +80,14 @@ function row(backup) {
       el('div.title', {}, el('b', { dir: 'auto' }, name)),
       source && el('p', {}, `${t('b-from')} `, path(source)),
       to && el('p', {}, `${t('b-to')} `, path(to)),
+      backup.encrypt.length > 0 && el('p', {}, `${t('b-encrypted')} `, path(backup.encrypt.join(' '))),
       backup.problem ? problem(backup.problem)
         : el('p', {}, !ready ? t('b-not-ready') : last ? t(last.complete ? 'b-last' : 'b-last-some', { when: date(last.time * 1000), n: last.issues }) : t('b-never')),
       el('div.links', {},
         small('b-edit', () => editSaved(id)),
         usable && ready && small('b-verify', () => run('backup_verify', { id })),
         usable && ready && small('b-restore', () => restore(backup)),
+        usable && small('b-encrypt', () => encryption(backup)),
         small('b-forget', () => forget(backup)))),
     usable && (ready ? button('b-plan', () => plan(id, name), '.main') : button('b-prepare', () => prepare(id, name), '.main')));
 }
@@ -114,7 +116,64 @@ async function restore({ id, name }) {
     title: t('b-restore-title', { name }), text: t('b-restore-text'),
     buttons: [{ label: t('cancel'), value: null }, ...places.map(p => ({ label: p.label, value: p.path }))],
   });
-  if (to) run('backup_restore', { id, to });
+  if (!to) return;
+  try {
+    await call('backup_restore', { id, to });
+  } catch (error) {
+    if (error.code === 'locked') unlock({ id, to }, name);
+    else showError(error);
+  }
+}
+
+/* ---------- encrypted files ---------- */
+
+const secret = (label, fresh) => {
+  const input = el('input', { type: 'password', dir: 'ltr', autocomplete: fresh ? 'new-password' : 'off' });
+  return { input, row: el('label.entry', {}, el('span', {}, t(label)), input) };
+};
+
+/** Asks for the password of a restore until it fits or the person gives up. */
+function unlock(input, name) {
+  open('unlock');
+  const password = secret('b-password');
+  const note = el('div');
+  const go = async () => {
+    try {
+      await call('backup_restore', { ...input, password: password.input.value });
+      closeLayer();
+    } catch (error) {
+      note.replaceChildren(problem(error));
+      password.input.select();
+    }
+  };
+  password.input.addEventListener('keydown', e => e.key === 'Enter' && go());
+  fill(el('h4', {}, name), el('p', {}, t('b-unlock-text')), password.row, note,
+    el('div.acts', {}, button('cancel', closeLayer), button('b-restore', go, '.main')));
+  password.input.focus();
+}
+
+const SENSITIVE = '.env* *.pem *.key *.p12 *.pfx *.jks id_rsa id_ed25519';
+
+function encryption({ id, name, encrypt }) {
+  page.view = 'encrypt';
+  const has = encrypt.length > 0;
+  const files = el('input', { type: 'text', dir: 'ltr', value: has ? encrypt.join(' ') : SENSITIVE });
+  const [first, again] = [secret('b-password', true), secret('b-password-again', true)];
+  const note = el('div');
+  const save = async () => {
+    const password = first.input.value;
+    if (!has && password !== again.input.value) return note.replaceChildren(el('div.problem', {}, el('b', {}, t('b-password-differs'))));
+    try {
+      await call('backup_encrypt', { id, patterns: files.value.split(/\s+/).filter(Boolean), password });
+      plan(id, name);
+    } catch (error) {
+      note.replaceChildren(problem(error));
+    }
+  };
+  fill(el('h4', {}, t('b-encrypt')), el('p', {}, t('b-encrypt-text')), el('label.entry', {}, el('span', {}, t('b-encrypt-files')), files),
+    first.row, !has && again.row, el('div.problem', {}, el('b', {}, t('b-password-lost'))), note,
+    el('div.acts', {}, button('cancel', () => showList()), button('b-encrypt-do', save, '.main')));
+  first.input.focus();
 }
 
 /* ---------- a new one ---------- */
