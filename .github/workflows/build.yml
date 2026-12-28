@@ -37,6 +37,8 @@ jobs:
             target: universal-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable
@@ -81,19 +83,14 @@ jobs:
           name: Pro-File-${{ matrix.name }}
           path: out/
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: files
-          merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" files/* --title "Pro File $GITHUB_REF_NAME" --notes "$NOTES"
+      # Each system adds its own files, so a long queue for one never holds up the others.
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Pro File $GITHUB_REF_NAME" --notes "$NOTES" || true
+          for n in 1 2 3 4 5; do gh release upload "$GITHUB_REF_NAME" out/* --clobber && exit 0; sleep 10; done
+          exit 1
         env:
           NOTES: |
             | System | File |
@@ -105,6 +102,8 @@ jobs:
             | Other Linux | `.AppImage` |
 
             The files named `pro-file-cli` are the command line backup tool.
+
+            A system that is missing here is still being built.
 
             The app is not signed, so Windows and macOS warn the first time. On macOS: System Settings, Privacy & Security, Open Anyway.
 

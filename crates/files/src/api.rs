@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::backups::Prepared;
 use crate::error::{At, Code, Failure, Result};
 use crate::ops::{self, Control, OnConflict, Transfer, check_name, check_not_inside, rename_new};
 use crate::text::Needle;
@@ -45,6 +46,7 @@ struct Inner {
     watcher: Mutex<Option<(RecommendedWatcher, HashSet<PathBuf>)>>,
     decoding: Gate,
     first: Mutex<Option<PathBuf>>,
+    prepared: Mutex<Option<Prepared>>,
 }
 
 /// Lets a few callers through at a time.
@@ -178,6 +180,7 @@ impl App {
             watcher: Mutex::new(None),
             decoding: Gate::default(),
             first: Mutex::default(),
+            prepared: Mutex::default(),
         }));
         app.start_watching();
         app
@@ -226,6 +229,7 @@ impl App {
                 Ok(Value::Null)
             }
             "terminal" => answer(places::open_terminal(&path_of(&args::<At1>(input)?.path)?)?),
+            _ if name.starts_with("backup_") => self.backup(name, input),
             _ => Err(Failure::new(
                 Code::BadRequest,
                 Path::new(name),
@@ -250,6 +254,10 @@ impl App {
     /// The folder to show first, for example from the command line.
     pub fn open_at(&self, dir: Option<PathBuf>) {
         *self.0.first.lock().unwrap() = dir;
+    }
+
+    pub(crate) fn prepared(&self) -> &Mutex<Option<Prepared>> {
+        &self.0.prepared
     }
 
     pub(crate) fn send(&self, event: Value) {

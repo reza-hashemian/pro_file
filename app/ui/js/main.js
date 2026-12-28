@@ -5,6 +5,7 @@ import { glyph } from './icons.js';
 import * as i18n from './i18n.js';
 import { TRASH, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
 import { openHealth, rescued, scanEvent, setActions } from './health.js';
+import { backupEnded, backupProgress, newBackup, openBackups, setBackupActions } from './backup.js';
 import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, showProblems, toast } from './dialogs.js';
 
 const { t } = i18n;
@@ -804,6 +805,7 @@ function contextMenu(event, grid) {
       item.kind === 'dir' && { label: t('openTab'), run: () => openTab(item.path), off: many },
       { label: t('look'), run: () => look(item), keys: 'Space' },
       { label: t('info'), run: () => look(item, true), keys: key('Ctrl+I') },
+      item.kind === 'dir' && { label: t('b-this'), run: () => newBackup(item.path), off: many },
       null,
       { label: t('cut'), run: () => toClipboard(true), keys: key('Ctrl+X') },
       { label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
@@ -836,6 +838,7 @@ function optionsMenu(button) {
     { label: t('showHidden'), keys: tick(settings.hidden), run: toggleHidden },
     { label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
     { label: t('undo'), keys: key('Ctrl+Z'), run: undo },
+    { label: t('backup'), run: openBackups },
     { label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: isTrash() || !diskOf(here().path)?.device },
     null, theme('auto'), theme('light'), theme('dark'), null,
     { label: t('language'), run: () => {
@@ -972,10 +975,12 @@ function backendEvent(event) {
     scanEvent(event);
   } else if (event.type === 'job') {
     const ended = jobEvent(event);
-    if (!ended) return;
+    if (!ended) return backupProgress(event);
+    if (ended.backup) backupEnded(ended.backup, ended.state);
+    if (ended.label === 'plan' || ended.label === 'verify') return;
     if (ended.rescued) rescued(ended.rescued);
     else if (ended.problems.length) showProblems(ended.problems);
-    else if (ended.state === 'cancelled') toast(t('cancelled'));
+    else if (ended.state === 'cancelled' && !ended.backup) toast(t('cancelled'));
     refreshDisks().then(async () => {
       await load();
       const known = new Set(live.items.map(i => i.path));
@@ -1020,10 +1025,11 @@ async function start() {
   setPlaces(info.places);
   home = info.places.find(p => p.kind === 'home')?.path ?? '/';
   setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });
+  setBackupActions({ go, disks: allDisks, home: () => home });
   await refreshDisks();
   addEventListener('keydown', onKey);
   watchHand();
-  addEventListener('contextmenu', e => { if (!/^(INPUT|PRE)$/.test(e.target.tagName)) e.preventDefault(); });
+  addEventListener('contextmenu', e => { if (!/^(INPUT|TEXTAREA|PRE)$/.test(e.target.tagName)) e.preventDefault(); });
   // Side buttons of the mouse.
   addEventListener('mouseup', e => { if (e.button === 3) travel(-1); if (e.button === 4) travel(1); });
   const maximized = async () => $('#window').classList.toggle('max', await appWindow.isMaximized());

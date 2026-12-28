@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::copy::{mode, mtime_ns};
 use crate::worker::{JobError, Token, Worker};
-use crate::{Caps, Error, Issue, IssueKind, names};
+use crate::{Caps, Error, Issue, IssueKind, Refusal, names};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -68,8 +68,9 @@ fn list(rules: &Rules, folder: &Folder, token: &Token) -> io::Result<Listing> {
     for item in std::fs::read_dir(folder.abs())? {
         let name = item?.file_name();
         token.tick();
+        // Half a listing would look like files that were removed.
         if token.is_abandoned() {
-            break;
+            return Err(io::Error::other("given up"));
         }
         let child = look_at(rules, folder, &name);
         children.push((name, child));
@@ -117,10 +118,10 @@ pub fn scan(rules: &Arc<Rules>, caps: &Caps, worker: &mut Worker) -> Result<Scan
     let source = &rules.config().source;
     let meta = source.symlink_metadata().map_err(Error::io(source))?;
     if !meta.is_dir() {
-        return Err(Error::Refused(format!(
-            "{} is not a folder",
-            source.display()
-        )));
+        return Err(Error::Refused(
+            Refusal::NoFolder,
+            format!("{} is not a folder", source.display()),
+        ));
     }
     let mut scanner = Scanner {
         rules: rules.clone(),
@@ -133,10 +134,13 @@ pub fn scan(rules: &Arc<Rules>, caps: &Caps, worker: &mut Worker) -> Result<Scan
         let rules = rules.clone();
         scanner.worker.run(move |_| Ok(rules.root()))
     };
-    let root = root.map_err(|e| Error::io(source)(io::Error::other(e.to_string())))?;
-    let listing = scanner
-        .list(&root)
-        .map_err(|e| Error::io(source)(io::Error::other(e.to_string())))?;
+    let hopeless = |e| match e {
+        JobError::Cancelled => Error::Cancelled,
+        JobError::Io(e) => Error::io(source)(e),
+        e => Error::io(source)(io::Error::other(e.to_string())),
+    };
+    let root = root.map_err(hopeless)?;
+    let listing = scanner.list(&root).map_err(hopeless)?;
     scanner.walk(&root, "", listing)?;
     Ok(scanner.out)
 }

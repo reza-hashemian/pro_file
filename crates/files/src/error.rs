@@ -24,6 +24,26 @@ pub enum Code {
     Busy,
     /// Not on this system yet.
     Unsupported,
+    /// The disk that belongs there is not connected.
+    NoDisk,
+    NoFolder,
+    /// Source and destination lie inside each other.
+    Overlap,
+    /// The destination was never set up for this backup.
+    NotReady,
+    OtherBackup,
+    /// Another program is using the backup.
+    BackupBusy,
+    BadBackup,
+    NotEmpty,
+    /// The rules file has a mistake; `detail` says where.
+    BadRules,
+    /// The file is not in the folder that is backed up.
+    Outside,
+    PlanGone,
+    DiskStuck,
+    DiskLost,
+    Cancelled,
     Other,
 }
 

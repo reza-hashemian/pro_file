@@ -1,6 +1,7 @@
 //! Everything the window does with files. The window itself only draws.
 
 mod api;
+mod backups;
 mod error;
 mod health;
 mod list;

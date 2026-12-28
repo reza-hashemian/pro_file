@@ -1,6 +1,28 @@
 use serde::Serialize;
 use std::path::PathBuf;
 
+/// Why a run does not even start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Refusal {
+    /// The destination's disk is not connected.
+    NoDisk,
+    /// The destination folder does not exist.
+    NoFolder,
+    /// Source and destination lie inside each other.
+    Overlap,
+    /// The destination was never set up for a backup.
+    NotReady,
+    OtherBackup,
+    InUse,
+    /// Written by a newer version, or damaged.
+    Unknown,
+    NotEmpty,
+    InsideBackup,
+    /// The plan itself says no.
+    Blocked,
+}
+
 /// Stops the whole run. Problems with a single file are an [`Issue`] instead.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -9,8 +31,11 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{0}")]
-    Refused(String),
+    #[error("{1}")]
+    Refused(Refusal, String),
+    /// Everything finished before that stays and is recorded.
+    #[error("cancelled")]
+    Cancelled,
     #[error("the backup index has a problem: {0}")]
     Index(String),
     #[error(
@@ -45,6 +70,8 @@ pub enum IssueKind {
     NeedsDecision,
     /// Something in the rules file or an ignore file looks wrong.
     Rules,
+    /// Source and destination share a disk, so they would be lost together.
+    SameDisk,
     /// Left out by an ignore file, but no tool can create it again.
     IgnoredButUnique,
     /// The stored copy no longer matches its recorded hash.
@@ -56,7 +83,10 @@ pub enum IssueKind {
 impl IssueKind {
     /// Notes tell the user something, but the backup is still complete.
     pub fn is_note(self) -> bool {
-        matches!(self, Self::Special | Self::Rules | Self::IgnoredButUnique)
+        matches!(
+            self,
+            Self::Special | Self::Rules | Self::SameDisk | Self::IgnoredButUnique
+        )
     }
 }
 

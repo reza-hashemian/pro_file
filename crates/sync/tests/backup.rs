@@ -278,7 +278,7 @@ fn an_empty_or_mostly_missing_source_changes_nothing() {
     fs::remove_file(s.source.join("keep.txt")).unwrap();
     assert!(matches!(
         s.try_sync(&Options::default()),
-        Err(Error::Refused(_))
+        Err(Error::Refused(..))
     ));
     assert_eq!(s.stored("d/7.txt"), "x");
 
@@ -334,14 +334,20 @@ fn only_a_prepared_destination_is_used() {
     fs::remove_dir_all(s.dest.join(".backup-state")).unwrap();
     assert!(matches!(
         s.try_sync(&Options::default()),
-        Err(Error::Refused(_))
+        Err(Error::Refused(..))
     ));
     let mut inside = Config::clone(s.rules().config());
     inside.destination.path = s.source.join("backup");
     fs::create_dir(&inside.destination.path).unwrap();
-    assert!(matches!(Destination::init(&inside), Err(Error::Refused(_))));
+    assert!(matches!(
+        Destination::init(&inside),
+        Err(Error::Refused(..))
+    ));
     inside.destination.path = "/media/nobody/Missing Disk".into();
-    assert!(matches!(Destination::init(&inside), Err(Error::Refused(_))));
+    assert!(matches!(
+        Destination::init(&inside),
+        Err(Error::Refused(..))
+    ));
 }
 
 #[test]
@@ -351,12 +357,12 @@ fn two_backups_cannot_share_a_destination() {
     let first = Destination::open(rules.config()).unwrap();
     assert!(matches!(
         Destination::open(rules.config()),
-        Err(Error::Refused(_))
+        Err(Error::Refused(..))
     ));
     drop(first);
     let mut other = rules.config().clone();
     other.name = "other".into();
-    assert!(matches!(Destination::open(&other), Err(Error::Refused(_))));
+    assert!(matches!(Destination::open(&other), Err(Error::Refused(..))));
 }
 
 #[test]
@@ -408,4 +414,73 @@ fn restore_gives_back_the_original() {
         .mode();
     assert_eq!(mode, original);
     assert!(restore(&dest, &back, &mut worker, &mut |_, _| {}).is_err());
+}
+
+/// Cancels when the run reaches a file with this name.
+struct StopAt(std::sync::atomic::AtomicBool);
+
+impl Brake for StopAt {
+    fn go_on(&self) -> bool {
+        !self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn is_paused(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_cancelled_backup_keeps_what_is_done_and_goes_on_later() {
+    let s = Setup::new();
+    for name in ["1.txt", "2.txt", "3.txt"] {
+        s.write(name, name);
+    }
+    let rules = s.rules();
+    let stop = Arc::new(StopAt(false.into()));
+    let mut dest = Destination::open(rules.config()).unwrap();
+    let mut worker = Worker::new(Duration::from_secs(5)).with_brake(stop.clone());
+    let made = plan(
+        &rules,
+        &dest,
+        &mut worker,
+        &Options::default(),
+        &mut |_, _| {},
+    )
+    .unwrap();
+    let result = execute(&made, &rules, &mut dest, &mut worker, &mut |e| {
+        if e.path == Path::new("2.txt") {
+            stop.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(s.has("1.txt") && !s.has("2.txt") && !s.has("3.txt"));
+    // Planning can be cancelled too, and never takes files it did not see for removed.
+    let result = plan(
+        &rules,
+        &dest,
+        &mut worker,
+        &Options::default(),
+        &mut |_, _| {},
+    );
+    assert!(matches!(result, Err(Error::Cancelled)));
+    drop(dest);
+
+    let report = s.sync();
+    assert_eq!((report.copied, report.same, report.archived), (2, 1, 0));
+}
+
+#[test]
+fn a_person_can_have_the_folder_made() {
+    let s = Setup::new();
+    let text = pro_file_rules::rules_for("photo's \"best\"", &s.source, &s.dest.join("new/one"));
+    let config = Config::parse(&text).unwrap();
+    assert_eq!(config.name, "photo's \"best\"");
+    assert_eq!(config.source, s.source);
+    let folder = s.dest.join("new/one");
+    assert_eq!(Destination::look(&config).unwrap(), (folder.clone(), false));
+    assert!(matches!(
+        Destination::init(&config),
+        Err(Error::Refused(Refusal::NoFolder, _))
+    ));
+    Destination::create(&config).unwrap();
+    assert_eq!(Destination::look(&config).unwrap(), (folder, true));
 }

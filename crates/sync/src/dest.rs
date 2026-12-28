@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use crate::index::Index;
-use crate::{Error, copy};
+use crate::{Error, Refusal, copy};
 
 #[derive(Serialize, Deserialize)]
 struct State {
@@ -62,8 +62,8 @@ pub struct Destination {
     _lock: File,
 }
 
-fn refuse<T>(message: String) -> Result<T, Error> {
-    Err(Error::Refused(message))
+fn refuse<T>(why: Refusal, message: String) -> Result<T, Error> {
+    Err(Error::Refused(why, message))
 }
 
 /// Finds the destination folder without creating anything.
@@ -74,10 +74,13 @@ fn locate(config: &Config) -> Result<PathBuf, Error> {
         None => path.clone(),
     };
     if let Some(mount) = stray_mount(&root) {
-        return refuse(format!(
-            "no disk is mounted at {}. Writing there would fill the system disk instead",
-            mount.display()
-        ));
+        return refuse(
+            Refusal::NoDisk,
+            format!(
+                "no disk is mounted at {}. Writing there would fill the system disk instead",
+                mount.display()
+            ),
+        );
     }
     Ok(root)
 }
@@ -89,11 +92,14 @@ fn check_overlap(config: &Config, root: &Path) -> Result<(), Error> {
         .map_err(Error::io(&config.source))?;
     let root = root.canonicalize().map_err(Error::io(root))?;
     if source.starts_with(&root) || root.starts_with(&source) {
-        return refuse(format!(
-            "source and destination overlap: {} and {}",
-            source.display(),
-            root.display()
-        ));
+        return refuse(
+            Refusal::Overlap,
+            format!(
+                "source and destination overlap: {} and {}",
+                source.display(),
+                root.display()
+            ),
+        );
     }
     Ok(())
 }
@@ -102,27 +108,48 @@ fn read_state(state: &Path) -> Result<State, Error> {
     let path = state.join("state.json");
     let text = fs::read_to_string(&path).map_err(Error::io(&path))?;
     let parsed: State = serde_json::from_str(&text)
-        .map_err(|e| Error::Refused(format!("{}: {e}", path.display())))?;
+        .map_err(|e| Error::Refused(Refusal::Unknown, format!("{}: {e}", path.display())))?;
     if parsed.format != FORMAT {
-        return refuse(format!(
-            "this backup uses format {}, but this program knows format {FORMAT}",
-            parsed.format
-        ));
+        return refuse(
+            Refusal::Unknown,
+            format!(
+                "this backup uses format {}, but this program knows format {FORMAT}",
+                parsed.format
+            ),
+        );
     }
     Ok(parsed)
 }
 
 impl Destination {
+    /// Like `init`, but also creates the folder. For a person who just said so:
+    /// a missing folder can also mean that a disk is missing.
+    pub fn create(config: &Config) -> Result<PathBuf, Error> {
+        let root = locate(config)?;
+        fs::create_dir_all(&root).map_err(Error::io(&root))?;
+        Self::init(config)
+    }
+
+    /// Where the backup goes, and whether that place is set up.
+    pub fn look(config: &Config) -> Result<(PathBuf, bool), Error> {
+        let root = locate(config)?;
+        let ready = root.join(STATE_DIR).join("state.json").is_file();
+        Ok((root, ready))
+    }
+
     /// Marks a folder as the home of this backup. Files already there stay.
     pub fn init(config: &Config) -> Result<PathBuf, Error> {
         let root = locate(config)?;
         if config.destination.disk.is_some() {
             fs::create_dir_all(&root).map_err(Error::io(&root))?;
         } else if !root.is_dir() {
-            return refuse(format!(
-                "{} does not exist. Create it first, so a missing disk is never mistaken for an empty one",
-                root.display()
-            ));
+            return refuse(
+                Refusal::NoFolder,
+                format!(
+                    "{} does not exist. Create it first, so a missing disk is never mistaken for an empty one",
+                    root.display()
+                ),
+            );
         }
         check_overlap(config, &root)?;
         let state = root.join(STATE_DIR);
@@ -142,12 +169,15 @@ impl Destination {
 
     fn check_name(config: &Config, root: &Path, state: &State) -> Result<(), Error> {
         if state.name != config.name {
-            return refuse(format!(
-                "{} belongs to the backup \"{}\", not \"{}\"",
-                root.display(),
-                state.name,
-                config.name
-            ));
+            return refuse(
+                Refusal::OtherBackup,
+                format!(
+                    "{} belongs to the backup \"{}\", not \"{}\"",
+                    root.display(),
+                    state.name,
+                    config.name
+                ),
+            );
         }
         Ok(())
     }
@@ -155,10 +185,13 @@ impl Destination {
     pub fn open(config: &Config) -> Result<Self, Error> {
         let root = locate(config)?;
         if !root.join(STATE_DIR).join("state.json").is_file() {
-            return refuse(format!(
-                "{} is not set up as a backup destination. If the right disk is connected, run `init` once",
-                root.display()
-            ));
+            return refuse(
+                Refusal::NotReady,
+                format!(
+                    "{} is not set up as a backup destination. If the right disk is connected, run `init` once",
+                    root.display()
+                ),
+            );
         }
         check_overlap(config, &root)?;
         Self::check_name(config, &root, &read_state(&root.join(STATE_DIR))?)?;
@@ -174,10 +207,10 @@ impl Destination {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                return refuse(format!(
-                    "another backup is already using {}",
-                    root.display()
-                ));
+                return refuse(
+                    Refusal::InUse,
+                    format!("another backup is already using {}", root.display()),
+                );
             }
             Err(fs::TryLockError::Error(e)) => return Err(Error::io(lock_path)(e)),
         }
@@ -241,7 +274,12 @@ fn mounts() -> Vec<Mount> {
 
 #[cfg(target_os = "linux")]
 fn mount_of(uuid: &str) -> Result<PathBuf, Error> {
-    let not_connected = || Error::Refused(format!("the disk with id {uuid} is not connected"));
+    let not_connected = || {
+        Error::Refused(
+            Refusal::NoDisk,
+            format!("the disk with id {uuid} is not connected"),
+        )
+    };
     let device =
         fs::canonicalize(Path::new("/dev/disk/by-uuid").join(uuid)).map_err(|_| not_connected())?;
     mounts()
@@ -249,16 +287,19 @@ fn mount_of(uuid: &str) -> Result<PathBuf, Error> {
         .find(|m| Path::new(&m.device) == device)
         .map(|m| m.at)
         .ok_or_else(|| {
-            Error::Refused(format!(
-                "the disk {} is connected but not mounted",
-                device.display()
-            ))
+            Error::Refused(
+                Refusal::NoDisk,
+                format!("the disk {} is connected but not mounted", device.display()),
+            )
         })
 }
 
 #[cfg(not(target_os = "linux"))]
 fn mount_of(_uuid: &str) -> Result<PathBuf, Error> {
-    refuse("finding a disk by id works only on Linux for now; use a full `path` instead".into())
+    refuse(
+        Refusal::NoDisk,
+        "finding a disk by id works only on Linux for now; use a full `path` instead".into(),
+    )
 }
 
 /// Folders below /media, /mnt and so on are mount points. If the disk is absent

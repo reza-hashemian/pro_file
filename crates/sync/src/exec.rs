@@ -10,7 +10,7 @@ use crate::index::Record;
 use crate::plan::{Action, Plan, Step};
 use crate::scan::EntryKind;
 use crate::worker::{JobError, Worker};
-use crate::{Destination, Error, Issue, IssueKind, names, time};
+use crate::{Destination, Error, Issue, IssueKind, Refusal, names, time};
 
 const SAVE_EVERY_FILES: usize = 500;
 const SAVE_EVERY_BYTES: u64 = 256 << 20;
@@ -50,6 +50,8 @@ struct Run<'a> {
     /// `versions/<stamp>` and `archive/<stamp>` of this run.
     versions: PathBuf,
     archive: PathBuf,
+    /// The run before this one was cut off.
+    distrust: bool,
     report: Report,
     unsaved_files: usize,
     unsaved_bytes: u64,
@@ -63,13 +65,15 @@ pub fn execute(
     on_event: &mut dyn FnMut(Event),
 ) -> Result<Report, Error> {
     if let Some(blocked) = &plan.blocked {
-        return Err(Error::Refused(blocked.to_string()));
+        return Err(Error::Refused(Refusal::Blocked, blocked.to_string()));
     }
     let safety = &rules.config().safety;
     let source = &rules.config().source;
     let (versions, archive) = new_run_folders(&dest.state);
+    let distrust = dest.index.unfinished;
     dest.index.mark_unfinished(true)?;
     let mut run = Run {
+        distrust,
         dest,
         worker,
         versions,
@@ -117,6 +121,14 @@ pub fn execute(
         }
         run.save_sometimes()?;
     }
+    // An empty path: only the slow flush is left.
+    on_event(Event {
+        path: Path::new(""),
+        done: plan.steps.len(),
+        total: plan.steps.len(),
+        bytes_done,
+        bytes_total: plan.copy_bytes,
+    });
     run.save()?;
     run.dest.index.mark_unfinished(false)?;
     if run.report.is_complete() && safety.keep_days > 0 {
@@ -279,6 +291,12 @@ impl Run<'_> {
 
     /// Notes the problem, or ends the run if the destination itself is failing.
     fn failed(&mut self, rel: &Path, error: JobError) -> Result<(), Error> {
+        if matches!(error, JobError::Cancelled) {
+            // A cancel leaves nothing half done, so the next run may trust it all.
+            self.save()?;
+            self.dest.index.mark_unfinished(self.distrust)?;
+            return Err(Error::Cancelled);
+        }
         if let JobError::Io(e) = &error {
             let hopeless = matches!(
                 e.kind(),

@@ -333,7 +333,7 @@ impl Planner<'_> {
             if device(&self.source) == device(&self.dest.root) {
                 self.issues.push(Issue::new(
                     &self.dest.root,
-                    IssueKind::Rules,
+                    IssueKind::SameDisk,
                     "source and destination are on the same disk, so this backup does not survive a disk failure",
                 ));
             }

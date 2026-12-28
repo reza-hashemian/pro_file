@@ -13,10 +13,10 @@ pub mod time;
 mod worker;
 
 pub use dest::{Caps, Destination};
-pub use error::{Error, Issue, IssueKind};
+pub use error::{Error, Issue, IssueKind, Refusal};
 pub use exec::{Event, Report, execute};
 pub use index::Record;
 pub use plan::{Action, Blocked, Gone, Options, Plan, Reason, Step, plan};
 pub use restore::{RestoreReport, VerifyReport, restore, verify};
 pub use scan::{Entry, EntryKind, Excluded};
-pub use worker::{JobError, Token, Worker};
+pub use worker::{Brake, JobError, Token, Worker};

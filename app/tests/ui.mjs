@@ -99,7 +99,7 @@ const spot = async code => {
   return p;
 };
 const cell = name => `[...document.querySelectorAll('.cell')].filter(c => c.querySelector('.name')?.textContent === ${Q(name)}).at(-1)?.querySelector('.pic')`;
-const labelled = (selector, text) => `[...document.querySelectorAll(${Q(selector)})].find(n => n.textContent.includes(${Q(text)}))`;
+const labelled = (selector, text) => `[...document.querySelectorAll(${Q(selector)})].find(n => n.textContent.replace(/[\u2066-\u2069]/g, '').includes(${Q(text)}))`;
 const click = async (code, { mods = 0, count = 1, button = 'left' } = {}) => {
   const p = Array.isArray(code) ? code : await spot(code);
   await mouse('mouseMoved', p, { button: 'none', modifiers: mods });
@@ -568,6 +568,87 @@ await check('disk page: scan map, pause, result', async () => {
   await key('Escape');
   await quiet();
   await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
+});
+
+/* Backups, for real, in the made-up home folder. */
+const set = (selector, text) => js(`(() => { const n = document.querySelector(${Q(selector)}); n.value = ${Q(text)}; n.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+const inPage = text => until(labelled('.backup', text) + ' != null', text);
+const backupPage = async () => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', 'بکاپ با قوانین')); };
+await check('backup: from a folder to a seen and agreed plan', async () => {
+  write('پروژه‌ها/pro-file/.gitignore', 'dist/\n.env\n');
+  write('پروژه‌ها/pro-file/.env', 'KEY');
+  write('پروژه‌ها/pro-file/dist/out.js', 'out');
+  await goHome();
+  await click(cell('پروژه‌ها'), { button: 'right' });
+  await click(labelled('.menu button', 'بکاپ این پوشه'));
+  await until(`document.querySelectorAll('.entry input').length === 3`);
+  same(await js(`document.querySelectorAll('.entry input')[1].value`), 'پروژه‌ها');
+  await set('.entry:nth-of-type(3) input', at('پروژه‌ها/inside'));
+  await shot('22-backup-new');
+  await click(labelled('.backup .btn', 'ساختن و دیدن'));
+  await until(labelled('.problem', 'داخل هم') + ' != null', 'overlap is refused');
+  await set('.entry:nth-of-type(3) input', at('Backup/projects'));
+  await click(labelled('.backup .btn', 'ساختن و دیدن'));
+  await inPage('فایل کپی می‌شود');
+  same(fs.readdirSync(at('Backup/projects')), ['.backup-state']);
+  await js(`document.querySelectorAll('.backup details').forEach(d => { d.open = true; })`);
+  const text = await js(`document.querySelector('.backup').textContent.replace(/[\u2066-\u2069]/g, '')`);
+  for (const part of ['دوباره ساخته می‌شود (node)', '«dist/» در .gitignore', 'روی یک دیسک‌اند']) expect(text.includes(part), `${part} is not in: ${text}`);
+  await shot('23-backup-plan');
+  await click(labelled('.backup .btn', 'شروع کپی'));
+  await until(() => has('Backup/projects/pro-file/.env'), 'the copy');
+  // The last flush waits for all the files this test made.
+  await until(labelled('.note', 'بکاپ تمام شد') + ' != null', 'the end', 40000);
+  expect(!has('Backup/projects/pro-file/node_modules') && !has('Backup/projects/pro-file/dist'), 'copied too much');
+});
+await check('backup: list, up to date, verify, restore', async () => {
+  await quiet();
+  await backupPage();
+  await inPage('آخرین بکاپ کامل');
+  await shot('24-backup-list');
+  await click(labelled('.backup .btn', 'دیدن تغییرات'));
+  await inPage('بکاپ به‌روز است');
+  expect(!(await js(`!!${labelled('.backup .btn', 'شروع کپی')}`)), 'nothing to start');
+  await click(labelled('.backup .btn', 'عقب'));
+  await click(labelled('.backup .link', 'بررسی سالم بودن'));
+  await until(labelled('.note', 'بکاپ سالم است') + ' != null');
+  await backupPage();
+  await click(labelled('.backup .link', 'برگرداندن فایل‌ها'));
+  await click(labelled('.dialog .btn', 'خانه'));
+  await click(labelled('.dialog .btn', 'نشان بده'));
+  await inFolder('پروژه‌ها - restored');
+  same(fs.readFileSync(at('پروژه‌ها - restored/pro-file/.env'), 'utf8'), 'KEY');
+  await goHome();
+});
+await check('backup: own rules file, mistakes, rule tester, draft survives', async () => {
+  const rules = fs.readFileSync(at('.config/pro-file/backups/پروژه-ها.toml'), 'utf8').replace(/^name = .*$/m, 'name = "mine"').replace(/^path = .*$/m, `path = ${Q(at('Backup/mine'))}`);
+  const file = path.join(work, 'mine.toml');
+  fs.writeFileSync(file, rules.replace('gitignore ', 'gitingore '));
+  await backupPage();
+  await inPage('بکاپ تازه');
+  const { root } = await cdp('DOM.getDocument', { depth: 1 });
+  const { nodeId } = await cdp('DOM.querySelector', { nodeId: root.nodeId, selector: '.backup input[type=file]' });
+  await cdp('DOM.setFileInputFiles', { nodeId, files: [file] });
+  await until(`!!document.querySelector('.backup textarea')`, 'the rules');
+  await click(labelled('.backup .btn', 'ذخیره'));
+  await until(labelled('.problem pre', 'gitingore') + ' != null', 'the mistake is named');
+  await set('.backup textarea', rules);
+  await set('.backup input[type=text]', 'pro-file/dist/out.js');
+  await until(labelled('.decision.bad', '«dist/» در .gitignore') + ' != null');
+  await set('.backup input[type=text]', 'pro-file/.env');
+  await until(labelled('.decision.good', 'always_keep') + ' != null');
+  await shot('25-backup-rules');
+  await key('Escape');
+  await quiet();
+  await backupPage();
+  await until(`document.querySelector('.backup textarea')?.value.includes('"mine"')`, 'the unsaved text');
+  await click(labelled('.backup .btn', 'ذخیره'));
+  await until(`document.querySelectorAll('.saved').length === 2`, 'two backups');
+  await click(`[...document.querySelectorAll('.saved')].find(n => n.textContent.includes('mine')).querySelectorAll('.link')[1]`);
+  await click(labelled('.dialog .btn', 'حذف از فهرست'));
+  await until(`document.querySelectorAll('.saved').length === 1`, 'one backup');
+  await key('Escape');
+  await quiet();
 });
 await check('English, dark', async () => {
   const pick = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); await quiet(); };

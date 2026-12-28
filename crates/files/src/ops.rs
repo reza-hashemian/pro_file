@@ -42,6 +42,9 @@ impl Control {
     pub fn cancel(&self) {
         self.set(Wish::Cancel);
     }
+    pub fn is_paused(&self) -> bool {
+        *self.wish.lock().unwrap() == Wish::Pause
+    }
     pub fn is_cancelled(&self) -> bool {
         *self.wish.lock().unwrap() == Wish::Cancel
     }

@@ -14,7 +14,11 @@ use std::time::{Duration, Instant};
 static TRASH: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
     let dir = tempfile::tempdir_in(base()).unwrap();
     // SAFETY: every test goes through here before it starts any thread that reads the environment.
-    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path()) };
+    unsafe {
+        std::env::set_var("XDG_DATA_HOME", dir.path());
+        // The real list of backups must not change either.
+        std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
+    }
     dir
 });
 
@@ -442,4 +446,176 @@ fn a_huge_folder_lists_quickly() {
         .iter()
         .find(|i| i["from"] == here);
     lab.call("trash_purge", json!({ "ids": [mine.unwrap()["id"]] }));
+}
+
+impl Lab {
+    fn ok(&self, name: &str, input: Value) -> Value {
+        let result = self.app.call(name, input);
+        result.unwrap_or_else(|e| panic!("{name}: {e:?}"))
+    }
+
+    fn code(&self, name: &str, input: Value) -> Code {
+        self.app.call(name, input).unwrap_err().code
+    }
+
+    /// The `backup` part of the event that ends a job.
+    fn ended(&self, job: &Value) -> Value {
+        let end = self
+            .events
+            .iter()
+            .find(|e| e["type"] == "job" && e["id"] == *job && e["state"] != "running");
+        end.unwrap()["backup"].clone()
+    }
+
+    fn new_backup(&self, name: &str) -> String {
+        let text = self.ok(
+            "backup_draft",
+            json!({ "name": name, "source": self.token("work"), "to": self.token("disk/copy") }),
+        );
+        let id = self.ok("backup_save", json!({ "id": null, "text": text }));
+        id.as_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn a_backup_from_the_window() {
+    let lab = Lab::new();
+    lab.write("work/app/package.json", "{}");
+    lab.write("work/app/node_modules/x.js", "x");
+    lab.write("work/app/.gitignore", ".env\n*.log\n");
+    lab.write("work/app/.env", "KEY");
+    lab.write("work/app/a.log", "log");
+    lab.write("work/سلام.txt", "سلام");
+    let id = lab.new_backup("a window/backup");
+    assert_eq!(id, "a-window-backup");
+
+    let mine = |lab: &Lab| {
+        let all = lab.ok("backup_list", json!({}));
+        let all = all.as_array().unwrap();
+        all.iter().find(|b| b["id"] == id).unwrap().clone()
+    };
+    assert_eq!(mine(&lab)["ready"], false);
+    assert_eq!(lab.code("backup_plan", json!({ "id": id })), Code::NotReady);
+    assert!(!lab.path("disk").exists(), "nothing is made before asking");
+    lab.ok("backup_prepare", json!({ "id": id }));
+    assert_eq!(mine(&lab)["ready"], true);
+
+    let job = lab.ok("backup_plan", json!({ "id": id }));
+    let plan = lab.ended(&job)["result"].clone();
+    assert_eq!(plan["files"], 4, "{plan}");
+    let rules: Vec<&str> = plan["left_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["why"]["rule"].as_str().unwrap())
+        .collect();
+    assert!(
+        rules.contains(&"rebuildable") && rules.contains(&"ignore-file"),
+        "{plan}"
+    );
+    assert!(!lab.path("disk/copy/app").exists(), "a plan copies nothing");
+
+    let run = lab.ok("backup_run", json!({ "plan": job }));
+    let report = lab.ended(&run)["result"].clone();
+    assert_eq!(
+        (&report["copied"], &report["complete"]),
+        (&json!(4), &json!(true)),
+        "{report}"
+    );
+    assert_eq!(
+        fs::read_to_string(lab.path("disk/copy/سلام.txt")).unwrap(),
+        "سلام"
+    );
+    assert!(!lab.path("disk/copy/app/node_modules").exists());
+    assert_eq!(mine(&lab)["last"]["copied"], 4);
+    // One plan runs once.
+    assert_eq!(
+        lab.code("backup_run", json!({ "plan": job })),
+        Code::PlanGone
+    );
+
+    fs::write(lab.path("disk/copy/سلام.txt"), "????????").unwrap();
+    let job = lab.ok("backup_verify", json!({ "id": id }));
+    let found = lab.ended(&job)["result"].clone();
+    assert_eq!(
+        (&found["good"], &found["issues"]["list"][0]["kind"]),
+        (&json!(3), &json!("damaged"))
+    );
+
+    fs::create_dir(lab.path("back")).unwrap();
+    let job = lab.ok(
+        "backup_restore",
+        json!({ "id": id, "to": lab.token("back") }),
+    );
+    let result = lab.ended(&job)["result"].clone();
+    assert_eq!(result["files"], 4);
+    let to = path_of(result["to"].as_str().unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(to.join("app/.env")).unwrap(), "KEY");
+
+    lab.ok("backup_remove", json!({ "id": id }));
+    assert!(lab.path("disk/copy/app/.env").exists(), "the copies stay");
+}
+
+#[test]
+fn a_plan_that_is_dropped_or_outdated_never_runs() {
+    let lab = Lab::new();
+    lab.write("work/a.txt", "a");
+    let id = lab.new_backup("dropped");
+    lab.ok("backup_prepare", json!({ "id": id }));
+    for forget in ["drop", "save"] {
+        let job = lab.ok("backup_plan", json!({ "id": id }));
+        assert_eq!(lab.ended(&job)["result"]["files"], 1);
+        let text = lab.ok("backup_text", json!({ "id": id }));
+        lab.ok(
+            &format!("backup_{forget}"),
+            json!({ "id": id, "text": text }),
+        );
+        assert_eq!(
+            lab.code("backup_run", json!({ "plan": job })),
+            Code::PlanGone
+        );
+    }
+    assert!(!lab.path("disk/copy/a.txt").exists());
+}
+
+#[test]
+fn rules_are_checked_and_tested_before_saving() {
+    let lab = Lab::new();
+    lab.write("work/.gitignore", "*.log\n");
+    lab.write("work/a.log", "x");
+    let text = lab.ok(
+        "backup_draft",
+        json!({ "name": "t", "source": lab.token("work"), "to": lab.token("copy") }),
+    );
+    let text = text.as_str().unwrap();
+    let test = |file: &str| {
+        lab.app
+            .call("backup_test", json!({ "text": text, "file": file }))
+    };
+    let left_out = test("a.log").unwrap();
+    assert_eq!(
+        (&left_out["decision"], &left_out["why"]["pattern"]),
+        (&json!("exclude"), &json!("*.log"))
+    );
+    // A full path means the same, and a file does not have to exist.
+    assert_eq!(test(&lab.token("work/a.log")).unwrap(), left_out);
+    assert_eq!(test("new/b.py").unwrap()["method"], "hash");
+    assert_eq!(test("new/b.py").unwrap()["exists"], false);
+    for outside in ["../secret", "/etc/passwd"] {
+        assert_eq!(test(outside).unwrap_err().code, Code::Outside);
+    }
+
+    let wrong = text.replace("gitignore ", "gitingore ");
+    let failure = lab
+        .app
+        .call("backup_save", json!({ "id": null, "text": wrong }))
+        .unwrap_err();
+    assert_eq!(failure.code, Code::BadRules);
+    assert!(failure.detail.contains("gitingore"), "{failure:?}");
+    for id in ["../x", "", ".x", "a/b"] {
+        assert_eq!(
+            lab.code("backup_text", json!({ "id": id })),
+            Code::BadRequest
+        );
+    }
 }

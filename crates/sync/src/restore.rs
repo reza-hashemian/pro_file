@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::copy::{copy_to_temp, hash_file, make_link, set_mode};
 use crate::index::Record;
 use crate::worker::{JobError, Worker};
-use crate::{Destination, Error, Issue, IssueKind, names};
+use crate::{Destination, Error, Issue, IssueKind, Refusal, names};
 
 #[derive(Debug, Default, Serialize)]
 pub struct RestoreReport {
@@ -50,10 +50,13 @@ pub fn restore(
     on_progress: &mut dyn FnMut(usize, usize),
 ) -> Result<RestoreReport, Error> {
     if to.exists() && fs::read_dir(to).map_err(Error::io(to))?.next().is_some() {
-        return Err(Error::Refused(format!(
-            "{} is not empty. Restore into a new folder so nothing gets overwritten",
-            to.display()
-        )));
+        return Err(Error::Refused(
+            Refusal::NotEmpty,
+            format!(
+                "{} is not empty. Restore into a new folder so nothing gets overwritten",
+                to.display()
+            ),
+        ));
     }
     fs::create_dir_all(to).map_err(Error::io(to))?;
     let (inside, root) = (
@@ -62,6 +65,7 @@ pub fn restore(
     );
     if inside.starts_with(&root) {
         return Err(Error::Refused(
+            Refusal::InsideBackup,
             "cannot restore into the backup itself".into(),
         ));
     }

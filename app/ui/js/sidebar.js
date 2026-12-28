@@ -160,7 +160,8 @@ function update(job) {
   parts.path.setAttribute('d', points.length > 1 ? `M${60 - speeds.length} 20${points.join('')}L59 20z` : '');
   const recent = speeds.slice(-6);
   const speed = recent.reduce((a, b) => a + b, 0) / (recent.length || 1);
-  parts.text.textContent = job.paused ? t('paused')
+  const writing = p.total_files > 0 && p.files === p.total_files && !p.current && label === 'backup';
+  parts.text.textContent = job.paused ? t('paused') : writing ? t('saving')
     : speed > 0 ? [`${size(speed)}/s`, t('left', { t: duration((p.total_bytes - p.bytes) / speed) })].join(document.documentElement.lang === 'fa' ? '، ' : ', ')
       : p.current;
 }

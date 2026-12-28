@@ -5,13 +5,22 @@ use crate::Rebuildable;
 
 /// A commented example of a rules file, with paths of this system.
 pub fn sample() -> String {
-    let text = include_str!("sample.toml");
-    if cfg!(windows) {
-        text.replace("/home/me/work", "C:/Users/me/work")
-            .replace("/media/me/BackUp/work", "D:/BackUp/work")
+    let (source, dest) = if cfg!(windows) {
+        ("C:/Users/me/work", "D:/BackUp/work")
     } else {
-        text.into()
-    }
+        ("/home/me/work", "/media/me/BackUp/work")
+    };
+    rules_for("work", Path::new(source), Path::new(dest))
+}
+
+/// The commented example, filled in.
+pub fn rules_for(name: &str, source: &Path, dest: &Path) -> String {
+    let quoted = |text: &str| toml::Value::from(text).to_string();
+    let path = |path: &Path| quoted(&path.to_string_lossy());
+    include_str!("sample.toml")
+        .replacen("\"work\"", &quoted(name), 1)
+        .replacen("\"/home/me/work\"", &path(source), 1)
+        .replacen("\"/media/me/BackUp/work\"", &path(dest), 1)
 }
 
 #[derive(Debug, thiserror::Error)]

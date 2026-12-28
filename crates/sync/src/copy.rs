@@ -65,8 +65,12 @@ pub fn hash_file(path: &Path, token: &Token) -> io::Result<String> {
     let mut buffer = vec![0; BUFFER];
     loop {
         let n = file.read(&mut buffer)?;
-        if n == 0 || token.is_abandoned() {
+        if n == 0 {
             break;
+        }
+        // Never answer with the hash of half a file.
+        if token.is_abandoned() {
+            return Err(io::Error::other("given up"));
         }
         hasher.update(&buffer[..n]);
         token.tick();
@@ -136,6 +140,7 @@ fn try_copy(source: &Path, tmp: &Path, token: &Token) -> io::Result<Copied> {
             output.write_all(&buffer[..n])?;
             hasher.update(&buffer[..n]);
             size += n as u64;
+            token.copied(n as u64);
             unflushed += n as u64;
             if unflushed >= FLUSH_EVERY {
                 output.sync_data()?;
