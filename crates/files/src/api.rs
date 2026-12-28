@@ -43,6 +43,8 @@ struct Inner {
     /// The newest search or measurement; older ones stop when it changes.
     search: AtomicU64,
     measure: AtomicU64,
+    look: AtomicU64,
+    git: AtomicU64,
     watcher: Mutex<Option<(RecommendedWatcher, HashSet<PathBuf>)>>,
     decoding: Gate,
     first: Mutex<Option<PathBuf>>,
@@ -177,6 +179,8 @@ impl App {
             next_job: AtomicU64::new(1),
             search: AtomicU64::new(0),
             measure: AtomicU64::new(0),
+            look: AtomicU64::new(0),
+            git: AtomicU64::new(0),
             watcher: Mutex::new(None),
             decoding: Gate::default(),
             first: Mutex::default(),
@@ -229,6 +233,7 @@ impl App {
                 Ok(Value::Null)
             }
             "terminal" => answer(places::open_terminal(&path_of(&args::<At1>(input)?.path)?)?),
+            _ if name.starts_with("look_") => self.insight(name, input),
             _ if name.starts_with("backup_") => self.backup(name, input),
             _ => Err(Failure::new(
                 Code::BadRequest,
@@ -254,6 +259,15 @@ impl App {
     /// The folder to show first, for example from the command line.
     pub fn open_at(&self, dir: Option<PathBuf>) {
         *self.0.first.lock().unwrap() = dir;
+    }
+
+    /// The newest long look at a folder; older ones stop when it changes.
+    pub(crate) fn look(&self) -> &AtomicU64 {
+        &self.0.look
+    }
+
+    pub(crate) fn git_turn(&self) -> &AtomicU64 {
+        &self.0.git
     }
 
     pub(crate) fn prepared(&self) -> &Mutex<Option<Prepared>> {

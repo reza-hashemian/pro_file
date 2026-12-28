@@ -4,6 +4,7 @@ mod api;
 mod backups;
 mod error;
 mod health;
+mod insight;
 mod list;
 mod ops;
 mod places;

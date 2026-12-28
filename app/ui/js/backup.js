@@ -36,6 +36,13 @@ function problem(failure) {
 
 /* ---------- the list ---------- */
 
+/** When the disk of a backup is connected: offers its plan, starts nothing. */
+export async function disksArrived(paths) {
+  const all = await call('backup_list').catch(() => []);
+  const one = all.find(b => b.ready && !b.problem && paths.some(p => b.to === p || b.to.startsWith(`${p}/`)));
+  if (one) toast(t('b-arrived', { name: one.name }), { label: t('b-plan'), stay: 30000, run: () => plan(one.id, one.name) });
+}
+
 export async function openBackups() {
   const mine = open('list');
   if (draft) return edit(draft.id, draft.text);
@@ -263,11 +270,12 @@ function showPlan(result, job) {
   const { id, name } = page;
   const again = options => () => plan(id, name, options);
   const start = async () => {
+    // Said first: a small backup can end before the answer to `backup_run` is here.
+    page.view = 'started';
+    closeLayer();
+    toast(t('b-started'));
     try {
       await call('backup_run', { plan: job });
-      page.view = 'started';
-      closeLayer();
-      toast(t('b-started'));
     } catch (error) {
       showError(error);
     }

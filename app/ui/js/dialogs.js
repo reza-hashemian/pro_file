@@ -60,6 +60,12 @@ export function openBox(title, body, closed) {
   shade.querySelector('.tool').focus({ focusVisible: false });
 }
 
+/** Something without a title, near the top of the window. */
+export function openPlain(box, closed) {
+  const shade = el('div.shade.clear.high', { onpointerdown: e => e.target === shade && closeLayer() }, box);
+  show(shade, closed);
+}
+
 let hide;
 export const clearToast = () => $('#toast').replaceChildren();
 export function toast(text, action) {
@@ -67,7 +73,7 @@ export function toast(text, action) {
   const note = el('div.note', {}, el('span', {}, text));
   if (action) note.append(el('button', { onclick: () => { clearToast(); action.run(); } }, action.label));
   $('#toast').replaceChildren(note);
-  hide = setTimeout(clearToast, action ? 8000 : 4500);
+  hide = setTimeout(clearToast, action?.stay ?? (action ? 8000 : 4500));
 }
 
 export function showError(failure) {

@@ -137,6 +137,11 @@ export class Grid {
     cell.classList.toggle('cut', this.host.isCut(item));
     cell.classList.toggle('hid', item.hidden);
     cell.setAttribute('aria-selected', selected);
+    const badge = this.host.badge?.(item);
+    const old = cell.querySelector('.badge');
+    if (old?.title === (badge?.title ?? undefined)) return;
+    old?.remove();
+    if (badge) cell.querySelector('.pic').append(el(`i.badge.${badge.kind}`, { title: badge.title }));
   }
 
   /** After the selection changed. */

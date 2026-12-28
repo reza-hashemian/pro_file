@@ -5,7 +5,9 @@ import { glyph } from './icons.js';
 import * as i18n from './i18n.js';
 import { TRASH, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
 import { openHealth, rescued, scanEvent, setActions } from './health.js';
-import { backupEnded, backupProgress, newBackup, openBackups, setBackupActions } from './backup.js';
+import { backupEnded, backupProgress, disksArrived, newBackup, openBackups, setBackupActions } from './backup.js';
+import { lookProgress, openLeftovers, openSpace, openTwins, setToolActions } from './tools.js';
+import { openPalette, paletteFound } from './palette.js';
 import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, showProblems, toast } from './dialogs.js';
 
 const { t } = i18n;
@@ -137,7 +139,8 @@ async function loadNow({ quiet = false } = {}) {
     const data = await read(state.path);
     await handUp();
     if (mine !== loading || wanted !== tab) return latest;
-    if (quiet && busy()) return reloadSoon();
+    // Typing a name is never cut off, not even by a reload that was asked for.
+    if (busy() && (quiet || (state.data && $('.rename')))) return reloadSoon();
     state.data = data;
     if (tab.view === 'cols' && !isTrash()) await loadColumns();
     if (mine !== loading || wanted !== tab) return latest;
@@ -155,6 +158,8 @@ async function loadNow({ quiet = false } = {}) {
   if (tab.view !== 'cols') state.selection = new Set([...state.selection].filter(p => known.has(p)));
   watch();
   draw();
+  noteRecent(state.path);
+  readGit(state, quiet);
 }
 
 function watch() {
@@ -197,7 +202,27 @@ const host = {
   isSelected: item => here().selection.has(item.path) || tab.columns.some(c => tab.view === 'cols' && c.next === item.path),
   isCut: item => clipboard.cut && clipboard.paths.includes(item.path),
   thumbs: () => !isTrash(),
+  badge: item => gitBadge(here().git?.[item.path]),
 };
+
+function gitBadge(state) {
+  if (!state) return null;
+  const { changed, ahead, branch } = state;
+  if (changed) return { kind: 'changed', title: t('g-changed', { n: changed, branch }) };
+  if (ahead) return { kind: 'ahead', title: t('g-ahead', { n: ahead, branch }) };
+  if (ahead == null) return { kind: 'ahead', title: t('g-alone', { branch }) };
+  return null;
+}
+
+/** Asks Git after the folder is shown, and not again for every small change. */
+async function readGit(state, quiet) {
+  if (isTrash() || (quiet && performance.now() - (state.gitAt ?? -1e9) < 5000)) return;
+  state.gitAt = performance.now();
+  const found = await call('look_git', { path: state.path }).catch(() => null);
+  if (!found) return;
+  state.git = found;
+  if (state === here()) for (const grid of grids) grid.refresh();
+}
 
 function draw() {
   drawBar();
@@ -783,6 +808,59 @@ function startSearch(text) {
   }), 180);
 }
 
+/* ---------- places visited, and the palette ---------- */
+
+let recent = [];
+try {
+  recent = JSON.parse(localStorage.getItem('pro-file-recent') ?? '[]').filter(p => typeof p === 'string');
+} catch { /* Nothing remembered. */ }
+
+function noteRecent(path) {
+  if (path === TRASH || path === recent[0]) return;
+  recent = [path, ...recent.filter(p => p !== path)].slice(0, 30);
+  localStorage.setItem('pro-file-recent', JSON.stringify(recent));
+}
+
+function showPalette() {
+  const folder = isTrash() ? home : here().path;
+  const commands = [
+    ['newFolder', newFolder], ['newTab', () => openTab(here().path)], ['backup', openBackups],
+    ['space', () => openSpace(folder)], ['leftovers', () => openLeftovers(folder)], ['twins', () => openTwins(folder)],
+    ['health', () => openHealth(diskOf(folder)?.device)], ['terminal', guard(() => call('terminal', { path: folder }))],
+    ['trash', () => go(TRASH)], ['showHidden', toggleHidden], ['undo', undo],
+    ['tiles', () => setView('tiles')], ['list', () => setView('list')], ['cols', () => setView('cols')],
+    ['light', () => setTheme('light')], ['dark', () => setTheme('dark')], ['auto', () => setTheme('auto')], ['language', switchLanguage],
+  ].map(([name, run]) => ({ label: t(name), run }));
+  const disks = allDisks().filter(d => d.path).map(d => ({ label: d.path === '/' ? t('root') : d.name, hint: d.path, icon: 'disk', run: () => go(d.path) }));
+  const visited = recent.filter(p => p !== here().path).map(p => ({ label: p.split('/').pop() || t('root'), hint: p, icon: 'plus', run: () => go(p) }));
+  openPalette([...visited.slice(0, 5), ...commands, ...disks, ...visited.slice(5)], home, go);
+}
+
+function setTheme(value) {
+  settings.theme = value;
+  save();
+  applyTheme();
+}
+
+function switchLanguage() {
+  settings.language = i18n.language() === 'fa' ? 'en' : 'fa';
+  save();
+  i18n.setLanguage(settings.language);
+  drawLights();
+  load();
+}
+
+/** Looks which disks are new since the last time. */
+let knownDisks = null;
+async function watchDisks() {
+  await refreshDisks();
+  const now = allDisks().map(d => d.path).filter(Boolean);
+  const fresh = knownDisks ? now.filter(p => !knownDisks.includes(p)) : [];
+  knownDisks = now;
+  if (fresh.length) disksArrived(fresh);
+  if (!busy()) redrawSidebar();
+}
+
 /* ---------- menus and keys ---------- */
 
 const key = text => (mac() ? text.replace('Ctrl+', '⌘').replace('Shift+', '⇧') : text);
@@ -806,6 +884,7 @@ function contextMenu(event, grid) {
       { label: t('look'), run: () => look(item), keys: 'Space' },
       { label: t('info'), run: () => look(item, true), keys: key('Ctrl+I') },
       item.kind === 'dir' && { label: t('b-this'), run: () => newBackup(item.path), off: many },
+      item.kind === 'dir' && { label: t('space'), run: () => openSpace(item.path), off: many },
       null,
       { label: t('cut'), run: () => toClipboard(true), keys: key('Ctrl+X') },
       { label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
@@ -833,21 +912,20 @@ function contextMenu(event, grid) {
 function optionsMenu(button) {
   const box = button.getBoundingClientRect();
   const tick = on => (on ? '✓' : '');
-  const theme = value => ({ label: t(value), keys: tick(settings.theme === value), run: () => { settings.theme = value; save(); applyTheme(); } });
+  const theme = value => ({ label: t(value), keys: tick(settings.theme === value), run: () => setTheme(value) });
   menu(document.documentElement.dir === 'rtl' ? box.right : box.left, box.bottom + 4, [
     { label: t('showHidden'), keys: tick(settings.hidden), run: toggleHidden },
     { label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
     { label: t('undo'), keys: key('Ctrl+Z'), run: undo },
+    { label: t('palette'), keys: key('Ctrl+K'), run: showPalette },
+    null,
     { label: t('backup'), run: openBackups },
+    { label: t('space'), run: () => openSpace(here().path), off: isTrash() },
+    { label: t('leftovers'), run: () => openLeftovers(here().path), off: isTrash() },
+    { label: t('twins'), run: () => openTwins(here().path), off: isTrash() },
     { label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: isTrash() || !diskOf(here().path)?.device },
     null, theme('auto'), theme('light'), theme('dark'), null,
-    { label: t('language'), run: () => {
-      settings.language = i18n.language() === 'fa' ? 'en' : 'fa';
-      save();
-      i18n.setLanguage(settings.language);
-      drawLights();
-      load();
-    } },
+    { label: t('language'), run: switchLanguage },
   ]);
 }
 
@@ -899,6 +977,7 @@ function onKey(event) {
   if (command(event) && event.code === 'KeyC' && isLooking() && String(getSelection())) return;
   const done = run => { event.preventDefault(); run?.(); };
   if (command(event) || (event.ctrlKey && event.code === 'Tab')) {
+    if (event.code === 'KeyK') return done(showPalette);
     if (event.shiftKey && event.code === 'KeyN') return done(newFolder);
     if (event.shiftKey && event.code === 'KeyC') return done(copyPath);
     if (event.key === 'ArrowUp') return done(goUp);
@@ -964,7 +1043,9 @@ function drawLights() {
 
 let pendingLoad;
 function backendEvent(event) {
-  if (event.type === 'found' && tab.search?.id === event.id) {
+  if (event.type === 'look') lookProgress(event);
+  else if (event.type === 'found' && paletteFound(event)) return;
+  else if (event.type === 'found' && tab.search?.id === event.id) {
     tab.search.items.push(...event.items);
     drawContent();
     drawStatus();
@@ -1025,6 +1106,7 @@ async function start() {
   setPlaces(info.places);
   home = info.places.find(p => p.kind === 'home')?.path ?? '/';
   setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });
+  setToolActions({ go, undo, changed: () => load({ quiet: true }), show: async path => { await go(path.split('/').slice(0, -1).join('/') || '/'); select([path], path); } });
   setBackupActions({ go, disks: allDisks, home: () => home });
   await refreshDisks();
   addEventListener('keydown', onKey);
@@ -1035,7 +1117,8 @@ async function start() {
   const maximized = async () => $('#window').classList.toggle('max', await appWindow.isMaximized());
   appWindow.onResized(maximized);
   appWindow.onClose(closing);
-  setInterval(async () => { await refreshDisks(); if (!busy()) redrawSidebar(); }, 5000);
+  watchDisks();
+  setInterval(watchDisks, 5000);
   openTab(info.first ?? home);
   const look = async () => { await refreshHealth(); if (!busy()) redrawSidebar(); };
   look();

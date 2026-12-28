@@ -619,3 +619,125 @@ fn rules_are_checked_and_tested_before_saving() {
         );
     }
 }
+
+#[test]
+fn what_fills_a_folder() {
+    let lab = Lab::new();
+    lab.write("work/big/a.bin", &"x".repeat(300_000));
+    lab.write("work/small.txt", "x");
+    fs::hard_link(lab.path("work/big/a.bin"), lab.path("work/big/same.bin")).unwrap();
+    symlink(lab.path("work"), lab.path("work/big/loop")).unwrap();
+    let ask = json!({ "path": lab.token("work"), "id": 1 });
+    let found = lab.ok("look_space", ask);
+    assert_eq!(found["items"][0]["item"]["name"], "big", "{found}");
+    let bytes = found["items"][0]["bytes"].as_u64().unwrap();
+    assert!(
+        (300_000..500_000).contains(&bytes),
+        "counted twice: {bytes}"
+    );
+    assert_eq!(found["complete"], true);
+}
+
+#[test]
+fn only_rebuildable_folders_can_be_cleaned() {
+    let lab = Lab::new();
+    lab.write("work/app/package.json", "{}");
+    lab.write("work/app/node_modules/x/i.js", "x");
+    lab.write("work/target/my-notes.txt", "mine");
+    lab.write("work/py/main.py", "x");
+    lab.write("work/py/.venv/pyvenv.cfg", "");
+    lab.write(
+        "work/py/.venv/lib/python3.13/site-packages/Django-5.2.dist-info/METADATA",
+        "x",
+    );
+    let found = lab.ok(
+        "look_leftovers",
+        json!({ "path": lab.token("work"), "id": 1 }),
+    );
+    let items = found["items"].as_array().unwrap();
+    let mut kinds: Vec<_> = items.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["node", "python-venv"], "{found}");
+    let venv = items.iter().find(|i| i["kind"] == "python-venv").unwrap();
+    assert_eq!(venv["unlisted"], true);
+    assert!(venv["used"].as_i64().unwrap() > 0);
+
+    let bad = json!({ "paths": [lab.token("work/target")] });
+    assert_eq!(lab.code("look_remove", bad), Code::BadRequest);
+    // A link with the right name is not the folder itself.
+    fs::create_dir_all(lab.path("other")).unwrap();
+    lab.write("other/package.json", "{}");
+    symlink(
+        lab.path("work/app/node_modules"),
+        lab.path("other/node_modules"),
+    )
+    .unwrap();
+    let link = json!({ "paths": [lab.token("other/node_modules")] });
+    assert_eq!(lab.code("look_remove", link), Code::BadRequest);
+    assert!(lab.path("work/target/my-notes.txt").exists());
+
+    let paths: Vec<_> = items.iter().map(|i| &i["path"]).collect();
+    let done = lab.ok("look_remove", json!({ "paths": paths }));
+    assert_eq!(done["saved"].as_array().unwrap().len(), 1);
+    assert!(!lab.path("work/py/.venv").exists() && !lab.path("work/app/node_modules").exists());
+    assert!(lab.path("work/py/main.py").exists() && lab.path("work/app/package.json").exists());
+    let list = fs::read_to_string(lab.path("work/py/requirements.txt")).unwrap();
+    assert_eq!(list, "Django==5.2\n");
+}
+
+#[test]
+fn duplicates_are_compared_to_the_last_byte() {
+    let lab = Lab::new();
+    // Same size, same start, middle and end; only one byte elsewhere differs.
+    let mut text = "x".repeat(200_000);
+    lab.write("work/one.bin", &text);
+    lab.write("work/deep/two.bin", &text);
+    text.replace_range(50_000..50_001, "y");
+    lab.write("work/almost.bin", &text);
+    fs::hard_link(lab.path("work/one.bin"), lab.path("work/alias.bin")).unwrap();
+    lab.write("work/empty1", "");
+    lab.write("work/empty2", "");
+    let found = lab.ok("look_twins", json!({ "path": lab.token("work"), "id": 1 }));
+    assert_eq!(found["count"], 1, "{found}");
+    let items = found["groups"][0]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "a second name is not a copy: {found}");
+    assert!(items.iter().any(|i| i["name"] == "two.bin"));
+}
+
+#[test]
+fn git_projects_show_what_is_not_saved() {
+    let lab = Lab::new();
+    lab.write("work/project/a.txt", "a");
+    lab.write("work/plain/a.txt", "a");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .arg("-C");
+        let done = command
+            .arg(lab.path("work/project"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let state = || {
+        let all = lab.ok("look_git", json!({ "path": lab.token("work") }));
+        assert_eq!(all.as_object().unwrap().len(), 1, "{all}");
+        all[lab.token("work/project")].clone()
+    };
+    assert_eq!(
+        state(),
+        json!({ "branch": "main", "changed": 1, "ahead": null })
+    );
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "x"]);
+    assert_eq!(state()["changed"], 0);
+
+    // Opening a folder must never run what a repository asks for.
+    git(&["config", "core.fsmonitor", "touch ran; false"]);
+    let all = lab.ok("look_git", json!({ "path": lab.token("work") }));
+    assert_eq!(all, json!({}));
+    assert!(!lab.path("work/project/ran").exists());
+}

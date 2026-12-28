@@ -4,7 +4,9 @@
 mod config;
 mod detect;
 mod engine;
+mod environment;
 
 pub use config::*;
 pub use detect::{Rebuildable, detect};
 pub use engine::*;
+pub use environment::*;
