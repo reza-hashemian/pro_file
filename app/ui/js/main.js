@@ -154,6 +154,7 @@ async function loadNow({ quiet = false } = {}) {
   const mine = ++loading;
   const state = here();
   const wanted = tab;
+  wanted.stale = true; // Until what is read now has been drawn.
   try {
     const data = await read(state.path);
     await handUp();
@@ -177,6 +178,7 @@ async function loadNow({ quiet = false } = {}) {
   if (tab.view !== 'cols') state.selection = new Set([...state.selection].filter(p => known.has(p)));
   watch();
   draw();
+  tab.stale = false;
   noteRecent(state.path);
   readGit(state, quiet);
 }
@@ -310,6 +312,7 @@ async function loadOther() {
   const side = other?.tab;
   if (!side) return;
   const state = side.history[side.at];
+  side.stale = true;
   try {
     const data = await read(state.path);
     if (side !== other?.tab || state !== side.history[side.at]) return;
@@ -334,6 +337,7 @@ async function loadOther() {
   markSides();
   drawTabs();
   drawOther();
+  side.stale = false;
 }
 
 /** The keyboard, the bar and every command go to the other side. */
@@ -350,7 +354,7 @@ function changeSide() {
   loading++; // A load that is still running was for the other side,
   latest = null; // and must not wait for itself.
   watch();
-  if (!here().data || (tab.view === 'cols' && !tab.columns.length)) load();
+  if (!here().data || tab.stale) load();
   else {
     drawBar();
     drawTabs();
@@ -1288,6 +1292,7 @@ async function start() {
   const info = await call('start');
   platform = info.platform;
   document.documentElement.classList.toggle('native', mac());
+  document.documentElement.classList.toggle('framed', platform !== 'linux');
   setPlaces(info.places);
   home = info.places.find(p => p.kind === 'home')?.path ?? '/';
   setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });

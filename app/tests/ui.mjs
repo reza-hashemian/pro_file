@@ -927,9 +927,15 @@ await check('two panes: keyboard, copy across, drag across, both stay fresh', as
   expect(await js(`!!document.querySelector('.rename')`), 'typing was cut off');
   await key('Escape');
   await until(`${inSide(1, 'late.txt')} != null`, 'the quiet side catches up');
+  // Away and back in the middle of loading the columns.
+  await js(`(() => { const b = window.__PRO_FILE_BRIDGE__; const real = window.realCall = b.call;
+    b.call = async (name, input) => { if (name === 'list') await new Promise(done => setTimeout(done, 400)); return real(name, input); }; })()`);
   await key('Ctrl+3');
+  await sleep(550);
   await key('Tab');
+  await sleep(450);
   await key('Tab');
+  await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
   await until(`document.querySelectorAll('.side')[0].querySelectorAll('.columns .pane').length > 1`, 'columns on one side');
   await key('Ctrl+1');
   await key('F3');
@@ -977,6 +983,22 @@ await check('a disk that is not connected: one click shows it works, then opens 
   same(await js('window.mounts'), 1);
   await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
   await goHome();
+});
+await check('only Linux gets corners and an edge of our own', async () => {
+  const edge = () => js(`(() => { const w = document.querySelector('#window'); return [getComputedStyle(w).borderRadius, getComputedStyle(w, '::after').display]; })()`);
+  same(await edge(), ['11px', 'block']);
+  for (const system of ['windows', 'macos']) {
+    const { identifier } = await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `{ const real = window.fetch;
+      window.fetch = async (url, ...more) => { const reply = await real(url, ...more);
+        return String(url).endsWith('/call/start') ? Response.json({ ...await reply.json(), platform: '${system}' }) : reply; }; }` });
+    await cdp('Page.reload');
+    await until(`document.documentElement.classList.contains('framed') && !!${cell('main.rs')}`, system);
+    same(await edge(), ['0px', 'none']);
+    if (system === 'windows') await shot('35-windows');
+    await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  }
+  await cdp('Page.reload');
+  await until(`!document.documentElement.classList.contains('framed') && !!${cell('main.rs')}`, 'linux again');
 });
 await check('English, dark', async () => {
   const pick = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); await quiet(); };
