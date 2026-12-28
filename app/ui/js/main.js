@@ -1,0 +1,1039 @@
+import { $, el } from './dom.js';
+import { appWindow, call, onEvent } from './backend.js';
+import { Grid } from './grid.js';
+import { glyph } from './icons.js';
+import * as i18n from './i18n.js';
+import { TRASH, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
+import { openHealth, rescued, scanEvent, setActions } from './health.js';
+import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, showProblems, toast } from './dialogs.js';
+
+const { t } = i18n;
+const settings = { language: 'fa', theme: 'auto', view: 'tiles', hidden: false, sort: 'name', desc: false };
+try {
+  Object.assign(settings, JSON.parse(localStorage.getItem('fily') ?? '{}'));
+} catch { /* Broken settings are the same as none. */ }
+const save = () => localStorage.setItem('fily', JSON.stringify(settings));
+
+let home = '/';
+let platform = 'linux';
+const tabs = [];
+let tab; // The one being shown.
+let grids = []; // One, or one per column.
+let live; // The grid that has the keyboard.
+let clipboard = { paths: [], cut: false };
+let searchId = 0;
+
+const mac = () => platform === 'macos';
+const command = e => (mac() ? e.metaKey : e.ctrlKey);
+
+/* ---------- tabs and going places ---------- */
+
+const newState = path => ({ path, data: null, selection: new Set(), anchor: null, cursor: null, scroll: 0 });
+
+function openTab(path, show = true) {
+  const next = { view: settings.view, history: [newState(path)], at: 0, columns: [], search: null };
+  tabs.push(next);
+  if (show) showTab(next);
+  else drawTabs();
+}
+
+const here = () => tab.history[tab.at];
+const isTrash = () => here().path === TRASH;
+
+function showTab(next) {
+  remember();
+  tab = next;
+  cancelSearch();
+  load();
+}
+
+function closeTab(old) {
+  if (tabs.length === 1) return appWindow.close();
+  const i = tabs.indexOf(old);
+  tabs.splice(i, 1);
+  if (old === tab) {
+    tab = null;
+    showTab(tabs[Math.min(i, tabs.length - 1)]);
+  } else drawTabs();
+}
+
+/** Keeps the scroll position for when we come back. */
+function remember() {
+  if (tab && live) here().scroll = live.scroller.scrollTop;
+}
+
+function go(path, newTab = false) {
+  if (newTab) return openTab(path);
+  if (path === here().path && !tab.search) return load();
+  remember();
+  cancelSearch();
+  tab.history.splice(tab.at + 1);
+  tab.history.push(newState(path));
+  tab.at++;
+  return load();
+}
+
+function travel(step) {
+  if (!tab.history[tab.at + step]) return;
+  remember();
+  cancelSearch();
+  tab.at += step;
+  load();
+}
+
+const parentOf = data => data?.crumbs.at(-2)?.path;
+
+function goUp() {
+  const from = here().path;
+  const up = parentOf(here().data);
+  if (!up) return;
+  go(up).then(() => select([from], from));
+}
+
+/* ---------- loading ---------- */
+
+let loading = 0;
+let latest;
+
+/** Ends when the newest load has ended, so callers always see fresh files. */
+function load(options) {
+  latest = loadNow(options);
+  return latest;
+}
+
+/** Drawing now would take away what the hand is doing. */
+const busy = () => held || $('.rename') || $('#ghost') || $('.band');
+
+/** Between pressing and releasing the button. A click on something that was
+ * replaced meanwhile would be lost. */
+let held = false;
+let letGo = [];
+function watchHand() {
+  const up = () => setTimeout(() => { // After the click event.
+    held = false;
+    for (const go of letGo.splice(0)) go();
+  });
+  addEventListener('pointerdown', () => { held = true; }, true);
+  addEventListener('pointerup', up, true);
+  addEventListener('pointercancel', up, true);
+  addEventListener('blur', up);
+}
+/** While dragging, folders must still open under the pointer. */
+const handUp = () => (held && !$('#ghost') ? new Promise(done => { letGo.push(done); }) : null);
+
+async function read(path) {
+  if (path !== TRASH) return call('list', { path });
+  const list = await call('trash_list');
+  const items = list.map(i => ({ path: i.id, name: i.name, kind: 'file', link: null, size: null, time: i.time, hidden: false, from: i.from }));
+  return { path: TRASH, crumbs: [{ name: t('trash'), path: TRASH }], items, free: null };
+}
+
+async function loadNow({ quiet = false } = {}) {
+  const mine = ++loading;
+  const state = here();
+  const wanted = tab;
+  try {
+    const data = await read(state.path);
+    await handUp();
+    if (mine !== loading || wanted !== tab) return latest;
+    if (quiet && busy()) return reloadSoon();
+    state.data = data;
+    if (tab.view === 'cols' && !isTrash()) await loadColumns();
+    if (mine !== loading || wanted !== tab) return latest;
+  } catch (error) {
+    if (mine !== loading) return latest;
+    // A folder that vanished while we looked at it: show the closest one left.
+    if (error.code === 'not-found' && parentOf(state.data)) {
+      tab.history[tab.at] = newState(parentOf(state.data));
+      return load();
+    }
+    if (!quiet) showError(error);
+    state.data ??= { path: state.path, crumbs: [{ name: state.path, path: state.path }], items: [], free: null };
+  }
+  const known = new Set(state.data.items.map(i => i.path));
+  if (tab.view !== 'cols') state.selection = new Set([...state.selection].filter(p => known.has(p)));
+  watch();
+  draw();
+}
+
+function watch() {
+  const paths = new Set(tab.view === 'cols' ? tab.columns.map(c => c.path) : [here().path]);
+  paths.delete(TRASH);
+  call('watch', { paths: [...paths] }).catch(() => {});
+}
+
+/** Column view: every folder from the first column down to the current one. */
+async function loadColumns() {
+  const crumbs = here().data.crumbs;
+  const first = tab.columns[0]?.path;
+  let start = crumbs.findIndex(c => c.path === first);
+  if (start < 0) start = Math.max(0, crumbs.length - 2);
+  tab.columns = await Promise.all(crumbs.slice(start).map(async (crumb, i, all) => ({
+    path: crumb.path,
+    next: all[i + 1]?.path,
+    data: i === all.length - 1 ? here().data : await call('list', { path: crumb.path }),
+  })));
+}
+
+/* ---------- drawing ---------- */
+
+const SORTS = {
+  name: null, // Rust already sorted by name, with proper Persian order.
+  time: (a, b) => b.time - a.time,
+  size: (a, b) => b.size - a.size,
+  kind: (a, b) => (a.name.split('.').pop() < b.name.split('.').pop() ? -1 : a.name.split('.').pop() > b.name.split('.').pop() ? 1 : 0),
+};
+
+function visible(items) {
+  const shown = settings.hidden ? [...items] : items.filter(i => !i.hidden);
+  if (SORTS[settings.sort]) shown.sort(SORTS[settings.sort]);
+  if (settings.desc) shown.reverse();
+  // Folders first, as on Windows and Linux. The sort is stable.
+  return shown.sort((a, b) => (b.kind === 'dir') - (a.kind === 'dir'));
+}
+
+const host = {
+  isSelected: item => here().selection.has(item.path) || tab.columns.some(c => tab.view === 'cols' && c.next === item.path),
+  isCut: item => clipboard.cut && clipboard.paths.includes(item.path),
+  thumbs: () => !isTrash(),
+};
+
+function draw() {
+  drawBar();
+  drawTabs();
+  redrawSidebar();
+  drawContent();
+  drawStatus();
+}
+
+const redrawSidebar = () => drawSidebar(here().path, { go, redraw: redrawSidebar, health: openHealth, more: diskMenu });
+
+function diskMenu(event, disk, eject) {
+  event.preventDefault();
+  menu(event.clientX, event.clientY, [
+    { label: t('open'), run: () => go(disk.path) },
+    { label: t('openTab'), run: () => openTab(disk.path) },
+    disk.device && { label: t('health'), run: () => openHealth(disk.device) },
+    eject && null,
+    eject && { label: t('eject'), run: () => eject() },
+  ].filter(entry => entry === null || entry));
+}
+
+/** The root of a disk has no name of its own. */
+const crumbName = crumb => (crumb.path === '/' ? t('root') : crumb.name);
+
+function drawContent() {
+  for (const grid of grids) grid.destroy();
+  grids = [];
+  const state = here();
+  const columns = tab.view === 'cols' && !tab.search && !isTrash();
+  const content = $('#content');
+  if (columns) {
+    const strip = el('div.columns');
+    for (const column of tab.columns) {
+      const grid = addGrid('simple', visible(column.data.items), column.path);
+      strip.append(el('div.pane', { 'data-drop': column.path }, grid.scroller));
+    }
+    content.replaceChildren(strip);
+    live = grids.at(-1);
+    strip.scrollLeft = document.documentElement.dir === 'rtl' ? -strip.scrollWidth : strip.scrollWidth;
+  } else {
+    const mode = tab.view === 'tiles' && !isTrash() ? 'tiles' : 'list';
+    const items = tab.search ? visible(tab.search.items) : visible(state.data.items);
+    live = addGrid(mode, items, state.path);
+    const pane = el('div.pane', {}, mode === 'list' && headRow(), live.scroller);
+    content.replaceChildren(pane);
+    if (!items.length) pane.append(emptyNote());
+  }
+  content.classList.toggle('live', true);
+  for (const grid of grids) {
+    grid.layout();
+    const at = grid.items.findIndex(i => host.isSelected(i));
+    if (columns && at >= 0) grid.reveal(at);
+  }
+  live.scroller.scrollTop = state.scroll;
+  live.draw();
+  if (!isOpen() && !/^(INPUT)$/.test(document.activeElement?.tagName)) live.scroller.focus();
+}
+
+function addGrid(mode, items, path) {
+  const grid = new Grid(mode, host);
+  grid.path = path;
+  grid.setItems(items);
+  grid.scroller.addEventListener('pointerdown', e => press(e, grid));
+  grid.scroller.addEventListener('dblclick', e => {
+    // The first click may have been on a cell that was redrawn since.
+    const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest('.cell');
+    const item = cell && grid.sheet.contains(cell) && grid.items[cell.dataset.i];
+    if (item && e.button === 0) openItem(item);
+  });
+  grid.scroller.addEventListener('contextmenu', e => contextMenu(e, grid));
+  grids.push(grid);
+  return grid;
+}
+
+function emptyNote() {
+  if (tab.search) return el('div.empty', {}, tab.search.done ? t('nothingFound') : t('searching', { n: 0 }));
+  return el('div.empty', {}, t(isTrash() ? 'trashEmpty' : 'emptyFolder'));
+}
+
+function headRow() {
+  const column = (key, cls) => {
+    const on = settings.sort === key;
+    return el(`button.${cls}${on ? '.on' : ''}${on && settings.desc ? '.desc' : ''}`, { onclick: () => {
+      settings.desc = on ? !settings.desc : false;
+      settings.sort = key;
+      save();
+      drawContent();
+    } }, t(key), on && glyph('sort'));
+  };
+  return el('div.head-row', {}, column('name', 'c-name'), column('time', 'c-time'), column('size', 'c-size'), column('kind', 'c-kind'));
+}
+
+function drawTabs() {
+  $('#tabs').classList.toggle('many', tabs.length > 1);
+  $('#tabs').replaceChildren(...tabs.map(one => {
+    const state = one.history[one.at];
+    const name = state.data ? crumbName(state.data.crumbs.at(-1)) : '';
+    return el('div.tab' + (one === tab ? '.on' : ''), {
+      role: 'tab', 'aria-selected': String(one === tab), 'data-tab': tabs.indexOf(one), 'data-drop': state.path === TRASH ? null : state.path,
+      onclick: () => one !== tab && showTab(one),
+      onauxclick: e => e.button === 1 && closeTab(one),
+    }, el('span', { dir: 'auto' }, name), el('button', { title: t('closeTab'), onclick: e => { e.stopPropagation(); closeTab(one); } }, glyph('close')));
+  }));
+}
+
+function drawBar() {
+  const tool = (icon, label, run, off = false, on = false, flip = false) =>
+    el('button.tool' + (on ? '.on' : ''), { title: label, 'aria-label': label, disabled: off, onclick: run, 'data-icon': icon }, glyph(icon, flip ? 'flip' : ''));
+  const data = here().data;
+  const crumbs = el('div', { id: 'crumbs', dir: i18n.language() === 'fa' ? 'rtl' : 'ltr' });
+  const shown = data.crumbs.slice(-4);
+  shown.forEach((crumb, i) => {
+    if (i) crumbs.append(glyph('forward', 'flip'));
+    crumbs.append(el('button', { dir: 'auto', title: crumbName(crumb), 'data-drop': crumb.path === TRASH ? null : crumb.path, onclick: () => go(crumb.path) }, crumbName(crumb)));
+  });
+  crumbs.append(el('i', { onclick: editAddress }));
+  const search = el('input.field', { id: 'search', type: 'search', placeholder: t('search'), 'aria-label': t('search'), dir: 'auto', value: tab.search?.text ?? '', disabled: isTrash() });
+  search.addEventListener('input', () => startSearch(search.value));
+  search.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.stopPropagation(); search.value = ''; startSearch(''); live.scroller.focus(); }
+    if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); live.scroller.focus(); if (live.items.length) moveTo(0); }
+  });
+  const views = el('div.seg', {}, ['tiles', 'list', 'cols'].map(v => tool(v, t(v), () => setView(v), isTrash(), tab.view === v)));
+  const searching = document.activeElement?.id === 'search';
+  const caret = searching ? document.activeElement.selectionStart : 0;
+  $('#bar').replaceChildren(
+    tool('back', t('back'), () => travel(-1), tab.at === 0, false, true),
+    tool('forward', t('forward'), () => travel(1), tab.at === tab.history.length - 1, false, true),
+    tool('up', t('up'), goUp, !parentOf(data)),
+    crumbs, views,
+    isTrash() ? tool('trash', t('emptyTrash'), emptyTrash, !data.items.length) : tool('plus', t('newFolder'), newFolder),
+    tool('gear', t('options'), e => optionsMenu(e.currentTarget)),
+    search,
+  );
+  if (searching) {
+    search.focus();
+    search.setSelectionRange(caret, caret);
+  }
+}
+
+function drawStatus() {
+  const state = here();
+  const total = live.items.length;
+  const chosen = state.selection.size;
+  let left = chosen ? t('selected', { n: chosen, all: total }) : t('items', { n: total });
+  if (chosen) {
+    const bytes = selected().reduce((sum, i) => sum + (i.kind === 'file' ? i.size ?? 0 : 0), 0);
+    if (bytes) left += i18n.language() === 'fa' ? `، ${i18n.size(bytes)}` : `, ${i18n.size(bytes)}`;
+  } else if (tab.search) {
+    left = tab.search.done ? t(tab.search.limited ? 'limited' : 'found', { n: total }) : t('searching', { n: total });
+  }
+  const right = tab.search ? t('searchNote') : state.data.free != null ? t('free', { size: i18n.size(state.data.free) }) : '';
+  $('#status').replaceChildren(el('span', {}, left), el('span', {}, right));
+}
+
+function setView(view) {
+  tab.view = settings.view = view;
+  tab.columns = [];
+  save();
+  here().scroll = 0;
+  load();
+}
+
+function editAddress() {
+  if (isTrash()) return;
+  const input = el('input.field', { id: 'address', value: here().path, spellcheck: false });
+  $('#crumbs').replaceWith(input);
+  input.select();
+  input.focus();
+  let done = false;
+  const finish = () => { if (!done) { done = true; drawBar(); live.scroller.focus(); } };
+  input.addEventListener('blur', finish);
+  input.addEventListener('keydown', async e => {
+    e.stopPropagation();
+    if (e.key === 'Escape') finish();
+    if (e.key !== 'Enter') return;
+    let path = input.value.trim();
+    if (path === '~' || path.startsWith('~/')) path = home + path.slice(1);
+    if (path.length > 1) path = path.replace(/\/+$/, '');
+    try {
+      await call('list', { path });
+      done = true;
+      go(path);
+    } catch (error) {
+      showError(error);
+    }
+  });
+}
+
+/* ---------- selection ---------- */
+
+const allShown = () => (tab.view === 'cols' ? grids.flatMap(g => g.items) : live.items);
+const selected = () => {
+  const { selection } = here();
+  return allShown().filter(i => selection.has(i.path));
+};
+
+function selectionChanged() {
+  for (const grid of grids) grid.refresh();
+  drawStatus();
+  if (isLooking()) {
+    const [first] = selected();
+    if (first) look(first);
+  }
+}
+
+function select(paths, cursor = paths[0]) {
+  const state = here();
+  state.selection = new Set(paths);
+  state.anchor = state.cursor = cursor ?? null;
+  const i = live.items.findIndex(item => item.path === cursor);
+  if (i >= 0) live.reveal(i);
+  selectionChanged();
+}
+
+function selectRange(to) {
+  const state = here();
+  const from = Math.max(0, live.items.findIndex(i => i.path === state.anchor));
+  const [a, b] = from < to ? [from, to] : [to, from];
+  state.selection = new Set(live.items.slice(a, b + 1).map(i => i.path));
+  state.cursor = live.items[to].path;
+  selectionChanged();
+}
+
+function moveTo(i, extend = false) {
+  if (!live.items.length) return;
+  i = Math.max(0, Math.min(live.items.length - 1, i));
+  live.reveal(i);
+  if (extend) selectRange(i);
+  else select([live.items[i].path]);
+}
+
+const cellAt = event => event.target.closest?.('.cell');
+const itemAt = (event, grid) => {
+  const cell = cellAt(event);
+  return cell && grid.items[cell.dataset.i];
+};
+
+function press(event, grid) {
+  if (event.target.closest('.rename')) return;
+  // The scroll bar is part of the scroller but not of the sheet.
+  const box = grid.scroller.getBoundingClientRect();
+  const onBar = document.documentElement.dir === 'rtl'
+    ? event.clientX < box.right - grid.scroller.clientWidth
+    : event.clientX > box.left + grid.scroller.clientWidth;
+  if (onBar) return;
+  live = grid;
+  grid.scroller.focus();
+  const state = here();
+  const item = itemAt(event, grid);
+  if (event.button === 1 && item?.kind === 'dir') { event.preventDefault(); return openTab(item.path, false); }
+  if (event.button !== 0) return;
+  if (!item) return band(event, grid);
+  const index = Number(cellAt(event).dataset.i);
+  if (event.shiftKey && state.anchor) selectRange(index);
+  else if (command(event)) {
+    state.selection.has(item.path) ? state.selection.delete(item.path) : state.selection.add(item.path);
+    state.anchor = state.cursor = item.path;
+    selectionChanged();
+  } else if (!state.selection.has(item.path)) select([item.path]);
+  if (!isTrash()) drag(event, grid, item);
+}
+
+/** Rubber band. */
+function band(event, grid) {
+  const state = here();
+  const keep = command(event) || event.shiftKey ? new Set(state.selection) : new Set();
+  const start = grid.point(event);
+  const box = el('div.band');
+  let last = event;
+  let timer;
+  state.selection = new Set(keep);
+  selectionChanged();
+  if (tab.view === 'cols' && grid.path !== here().path) return void go(grid.path);
+  const paint = () => {
+    const end = grid.point(last);
+    if (!box.isConnected && Math.hypot(end.x - start.x, end.y - start.y) < 5) return;
+    if (!box.isConnected) grid.sheet.append(box);
+    box.style.insetInlineStart = `${Math.min(start.x, end.x)}px`;
+    box.style.top = `${Math.max(0, Math.min(start.y, end.y))}px`;
+    box.style.width = `${Math.abs(end.x - start.x)}px`;
+    box.style.height = `${Math.abs(end.y - start.y)}px`;
+    state.selection = new Set([...keep, ...grid.within(start, end).map(i => grid.items[i].path)]);
+    selectionChanged();
+  };
+  const scroll = () => {
+    const view = grid.scroller.getBoundingClientRect();
+    const push = last.clientY < view.top ? last.clientY - view.top : last.clientY > view.bottom ? last.clientY - view.bottom : 0;
+    if (push) { grid.scroller.scrollTop += push / 3; paint(); }
+  };
+  timer = setInterval(scroll, 30);
+  follow(e => { last = e; paint(); }, () => { clearInterval(timer); box.remove(); });
+}
+
+/** Calls `move` until the button is released, then `end(event)`. Escape ends with null. */
+function follow(move, end) {
+  const stop = event => {
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', stop);
+    removeEventListener('pointercancel', cancel);
+    removeEventListener('keydown', key, true);
+    end(event);
+  };
+  const cancel = () => stop(null);
+  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', stop);
+  addEventListener('pointercancel', cancel);
+  addEventListener('keydown', key, true);
+}
+
+/* ---------- drag and drop ---------- */
+
+function drag(event, grid, item) {
+  const [x, y] = [event.clientX, event.clientY];
+  const wasOnly = here().selection.size > 1 && here().selection.has(item.path);
+  let ghost, target, spring, paths;
+  const release = () => {
+    clearTimeout(spring);
+    target?.node.classList.remove('drop');
+    target = null;
+  };
+  const find = e => {
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const cell = under?.closest('.cell');
+    if (cell) {
+      const owner = grids.find(g => g.sheet.contains(cell));
+      const over = owner?.items[cell.dataset.i];
+      if (over?.kind === 'dir' && !paths.includes(over.path)) return { node: cell, path: over.path };
+    }
+    const place = under?.closest('[data-drop],[data-trash]');
+    return place && { node: place, path: place.dataset.drop ?? TRASH };
+  };
+  follow(e => {
+    if (!ghost) {
+      if (Math.hypot(e.clientX - x, e.clientY - y) < 6) return;
+      paths = [...here().selection];
+      ghost = el('div', { id: 'ghost' }, paths.length > 1 ? t('items', { n: paths.length }) : item.name);
+      document.body.append(ghost);
+    }
+    ghost.style.left = `${e.clientX + 12}px`;
+    ghost.style.top = `${e.clientY + 10}px`;
+    const next = find(e);
+    if (next?.node === target?.node) return;
+    release();
+    if (!next) return;
+    target = next;
+    next.node.classList.add('drop');
+    // Holding over a folder opens it, as on macOS.
+    if (next.path !== TRASH && next.path !== here().path) {
+      spring = setTimeout(() => { release(); go(next.path); }, 1100);
+    }
+  }, e => {
+    const drop = target;
+    release();
+    if (!ghost) {
+      // A plain click on one of several selected files selects only that one.
+      if (e && wasOnly && !command(e) && !e.shiftKey) select([item.path]);
+      // In column view a click opens the folder in the next column.
+      if (e && tab.view === 'cols' && !tab.search && !command(e) && !e.shiftKey) openColumn(grid, item);
+      return;
+    }
+    ghost.remove();
+    if (!e || !drop) return;
+    if (drop.path === TRASH) return trash(paths);
+    // Another disk copies, the same disk moves; Ctrl and Shift decide otherwise.
+    const sameDisk = diskOf(paths[0])?.path === diskOf(drop.path)?.path;
+    const copy = e.shiftKey ? false : e.ctrlKey || e.altKey || !sameDisk;
+    transfer(paths, drop.path, copy);
+  });
+}
+
+async function openColumn(grid, item) {
+  if (item.kind === 'dir') {
+    if (here().path !== item.path) await go(item.path);
+  } else if (here().path !== grid.path) {
+    await go(grid.path);
+    select([item.path]);
+  }
+}
+
+/* ---------- doing things ---------- */
+
+const guard = run => async (...input) => {
+  clearToast(); // Its Undo button would now undo something else.
+  try {
+    return await run(...input);
+  } catch (error) {
+    showError(error);
+  }
+};
+
+const openItem = guard(async item => {
+  if (isTrash()) return restore([item]);
+  if (item.kind === 'dir') return go(item.path);
+  await call('open', { path: item.path });
+});
+
+const transfer = guard(async (paths, to, copy) => {
+  const { names } = await call('conflicts', { paths, to });
+  let choice = 'keep';
+  if (names.length) {
+    choice = await ask({
+      title: names.length === 1 ? t('conflictOne', { name: names[0] }) : t('conflictMany', { n: names.length }),
+      text: t('conflictText'),
+      list: names.length > 1 ? names : [],
+      buttons: [
+        { label: t('cancel'), value: null },
+        { label: t('skip'), value: 'skip' },
+        { label: t('replace'), value: 'replace' },
+        { label: t('keepBoth'), value: 'keep', style: 'main' },
+      ],
+    });
+    if (!choice) return;
+  }
+  await call('transfer', { paths, to, copy, on_conflict: choice });
+});
+
+function toClipboard(cut) {
+  const paths = selected().map(i => i.path);
+  if (!paths.length || isTrash()) return;
+  clipboard = { paths, cut };
+  for (const grid of grids) grid.refresh();
+}
+
+function paste() {
+  if (!clipboard.paths.length || isTrash()) return;
+  transfer(clipboard.paths, here().path, !clipboard.cut);
+  if (clipboard.cut) clipboard = { paths: [], cut: false };
+}
+
+const trash = guard(async (paths = selected().map(i => i.path)) => {
+  if (!paths.length) return;
+  if (isTrash()) return purge(selected());
+  try {
+    const { can_undo } = await call('trash', { paths });
+    toast(t('trashed', { n: paths.length }), can_undo ? { label: t('undo'), run: undo } : null);
+  } catch (error) {
+    if (error.code !== 'no-trash') throw error;
+    await deleteNow(paths);
+  }
+  await load();
+});
+
+const deleteNow = guard(async (paths = selected().map(i => i.path)) => {
+  if (!paths.length) return;
+  if (isTrash()) return purge(selected());
+  const sure = await ask({
+    title: t('deleteTitle', { n: paths.length }), text: t('deleteText'),
+    buttons: [{ label: t('cancel'), value: false }, { label: t('deleteDo'), value: true, style: 'danger' }],
+  });
+  if (!sure) return;
+  await call('delete', { paths });
+  await load();
+});
+
+const purge = guard(async items => {
+  if (!items.length) return;
+  const sure = await ask({
+    title: t('deleteTitle', { n: items.length }), text: t('deleteText'),
+    buttons: [{ label: t('cancel'), value: false }, { label: t('deleteDo'), value: true, style: 'danger' }],
+  });
+  if (!sure) return;
+  await call('trash_purge', { ids: items.map(i => i.path) });
+  await load();
+});
+
+const emptyTrash = guard(async () => {
+  const { items } = here().data;
+  const sure = await ask({
+    title: t('emptyTitle'), text: t('emptyText', { n: items.length }),
+    buttons: [{ label: t('cancel'), value: false }, { label: t('emptyDo'), value: true, style: 'danger' }],
+  });
+  if (!sure) return;
+  await call('trash_purge', { ids: items.map(i => i.path) });
+  await load();
+});
+
+const restore = guard(async items => {
+  await call('trash_restore', { ids: items.map(i => i.path) });
+  await load();
+});
+
+const undo = guard(async () => {
+  const done = await call('undo');
+  toast(done ? t(`did-${done.label}`) : t('nothingToUndo'));
+  await load();
+});
+
+const newFolder = guard(async () => {
+  if (isTrash()) return;
+  const path = await call('new_folder', { path: here().path, name: t('newFolderName') });
+  await load();
+  select([path]);
+  rename();
+});
+
+function rename() {
+  const [item] = selected();
+  if (!item || here().selection.size !== 1 || isTrash()) return;
+  const grid = grids.find(g => g.items.includes(item));
+  const index = grid.items.indexOf(item);
+  grid.reveal(index);
+  const name = grid.cells.get(index).querySelector('.name');
+  const input = el('input.rename', { value: item.name, dir: 'auto', spellcheck: false });
+  name.replaceWith(input);
+  input.focus();
+  const dot = item.kind === 'dir' ? -1 : item.name.lastIndexOf('.');
+  input.setSelectionRange(0, dot > 0 ? dot : item.name.length);
+  let done = false;
+  const finish = async keep => {
+    if (done) return;
+    done = true;
+    input.replaceWith(name);
+    grid.scroller.focus();
+    if (!keep || input.value === item.name) return;
+    clearToast();
+    try {
+      const result = await call('rename', { path: item.path, name: input.value });
+      await load();
+      select([result.path]);
+      if (!result.portable) toast(t('notPortable'), { label: t('undo'), run: undo });
+    } catch (error) {
+      showError(error);
+    }
+  };
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+}
+
+async function copyPath() {
+  const text = (selected().map(i => i.path).join('\n')) || here().path;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = el('textarea', { value: text });
+    document.body.append(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  toast(t('pathCopied'));
+}
+
+/* ---------- search ---------- */
+
+let searchTimer;
+
+function cancelSearch() {
+  clearTimeout(searchTimer);
+  if (tab?.search) {
+    call('search', { path: here().path, text: '', id: ++searchId }).catch(() => {});
+    tab.search = null;
+  }
+}
+
+function startSearch(text) {
+  clearTimeout(searchTimer);
+  if (!text.trim()) {
+    cancelSearch();
+    here().selection = new Set();
+    drawContent();
+    drawStatus();
+    return;
+  }
+  searchTimer = setTimeout(guard(async () => {
+    const mine = { text, id: ++searchId, items: [], done: false };
+    tab.search = mine;
+    here().selection = new Set();
+    drawContent();
+    drawStatus();
+    const end = await call('search', { path: here().path, text, id: mine.id });
+    if (tab.search !== mine) return;
+    mine.done = true;
+    mine.limited = end.limited;
+    drawContent();
+    drawStatus();
+  }), 180);
+}
+
+/* ---------- menus and keys ---------- */
+
+const key = text => (mac() ? text.replace('Ctrl+', '⌘').replace('Shift+', '⇧') : text);
+
+function contextMenu(event, grid) {
+  event.preventDefault();
+  live = grid;
+  const item = itemAt(event, grid);
+  if (item && !here().selection.has(item.path)) select([item.path]);
+  if (!item && here().selection.size) select([]);
+  const many = here().selection.size > 1;
+  let entries;
+  if (isTrash()) {
+    entries = item
+      ? [{ label: t('restore'), run: () => restore(selected()) }, null, { label: t('deleteNow'), run: () => purge(selected()) }]
+      : [{ label: t('emptyTrash'), run: emptyTrash, off: !here().data.items.length }];
+  } else if (item) {
+    entries = [
+      { label: t('open'), run: () => openItem(item), keys: 'Enter', off: many },
+      item.kind === 'dir' && { label: t('openTab'), run: () => openTab(item.path), off: many },
+      { label: t('look'), run: () => look(item), keys: 'Space' },
+      { label: t('info'), run: () => look(item, true), keys: key('Ctrl+I') },
+      null,
+      { label: t('cut'), run: () => toClipboard(true), keys: key('Ctrl+X') },
+      { label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
+      { label: t('duplicate'), run: () => transfer(selected().map(i => i.path), here().path, true), keys: key('Ctrl+D'), off: !!tab.search },
+      { label: t('copyPath'), run: copyPath, keys: key('Ctrl+Shift+C') },
+      null,
+      { label: t('rename'), run: rename, keys: 'F2', off: many },
+      { label: t('toTrash'), run: () => trash(), keys: 'Delete' },
+    ].filter(e => e !== false);
+  } else {
+    entries = [
+      { label: t('newFolder'), run: newFolder, keys: key('Ctrl+Shift+N') },
+      { label: t('paste'), run: paste, keys: key('Ctrl+V'), off: !clipboard.paths.length },
+      { label: t('undo'), run: undo, keys: key('Ctrl+Z') },
+      null,
+      { label: t('selectAll'), run: selectAll, keys: key('Ctrl+A') },
+      { label: t('copyPath'), run: copyPath },
+      { label: t('terminal'), run: guard(() => call('terminal', { path: here().path })) },
+      { label: t('refresh'), run: () => load(), keys: 'F5' },
+    ];
+  }
+  menu(event.clientX, event.clientY, entries);
+}
+
+function optionsMenu(button) {
+  const box = button.getBoundingClientRect();
+  const tick = on => (on ? '✓' : '');
+  const theme = value => ({ label: t(value), keys: tick(settings.theme === value), run: () => { settings.theme = value; save(); applyTheme(); } });
+  menu(document.documentElement.dir === 'rtl' ? box.right : box.left, box.bottom + 4, [
+    { label: t('showHidden'), keys: tick(settings.hidden), run: toggleHidden },
+    { label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
+    { label: t('undo'), keys: key('Ctrl+Z'), run: undo },
+    { label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: isTrash() || !diskOf(here().path)?.device },
+    null, theme('auto'), theme('light'), theme('dark'), null,
+    { label: t('language'), run: () => {
+      settings.language = i18n.language() === 'fa' ? 'en' : 'fa';
+      save();
+      i18n.setLanguage(settings.language);
+      drawLights();
+      load();
+    } },
+  ]);
+}
+
+function toggleHidden() {
+  settings.hidden = !settings.hidden;
+  save();
+  drawContent();
+  drawStatus();
+}
+
+function selectAll() {
+  here().selection = new Set(live.items.map(i => i.path));
+  selectionChanged();
+}
+
+let typed = '';
+let typedAt = 0;
+
+/** Typing letters jumps to the first name that starts with them. */
+function typeAhead(letter) {
+  const now = Date.now();
+  typed = now - typedAt > 900 ? letter : typed + letter;
+  typedAt = now;
+  const plain = text => text.toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[آأإ]/g, 'ا');
+  const i = live.items.findIndex(item => plain(item.name).startsWith(plain(typed)));
+  if (i >= 0) moveTo(i);
+}
+
+const COMMANDS = {
+  KeyC: () => toClipboard(false), KeyX: () => toClipboard(true), KeyV: paste, KeyA: selectAll, KeyZ: undo,
+  KeyT: () => openTab(here().path), KeyW: () => closeTab(tab), KeyF: () => $('#search').select(), KeyL: editAddress,
+  KeyI: () => selected()[0] && look(selected()[0], true), KeyH: toggleHidden, KeyR: () => load(),
+  KeyD: () => !isTrash() && !tab.search && here().selection.size && transfer(selected().map(i => i.path), here().path, true),
+  Digit1: () => setView('tiles'), Digit2: () => setView('list'), Digit3: () => setView('cols'),
+  Tab: () => showTab(tabs[(tabs.indexOf(tab) + 1) % tabs.length]),
+};
+
+/** `code` names the physical key, so shortcuts also work with a Persian layout. */
+function onKey(event) {
+  const inField = /^(INPUT|TEXTAREA)$/.test(event.target.tagName);
+  if (event.key === 'Escape' && closeLayer()) return event.preventDefault();
+  if (isOpen() && !isLooking()) return;
+  if (inField) {
+    if (command(event) && event.code === 'KeyF') event.preventDefault();
+    return;
+  }
+  if (event.target.closest('#places,#bar,#tabs,#jobs') && /^(Enter| )$/.test(event.key)) return;
+  // Copies text marked in Quick Look, not the file.
+  if (command(event) && event.code === 'KeyC' && isLooking() && String(getSelection())) return;
+  const done = run => { event.preventDefault(); run?.(); };
+  if (command(event) || (event.ctrlKey && event.code === 'Tab')) {
+    if (event.shiftKey && event.code === 'KeyN') return done(newFolder);
+    if (event.shiftKey && event.code === 'KeyC') return done(copyPath);
+    if (event.key === 'ArrowUp') return done(goUp);
+    if (COMMANDS[event.code] && !event.altKey) return done(COMMANDS[event.code]);
+    return;
+  }
+  const rtl = document.documentElement.dir === 'rtl';
+  if (event.altKey) {
+    const back = rtl ? 'ArrowRight' : 'ArrowLeft';
+    if (/^Arrow(Left|Right)$/.test(event.key)) return done(() => travel(event.key === back ? -1 : 1));
+    if (event.key === 'ArrowUp') return done(goUp);
+    if (event.key === 'Enter') return done(COMMANDS.KeyI);
+    return;
+  }
+  const state = here();
+  const at = live.items.findIndex(i => i.path === state.cursor);
+  const ahead = rtl ? 'ArrowLeft' : 'ArrowRight';
+  const page = Math.max(1, Math.floor(live.scroller.clientHeight / live.rowHeight) - 1) * live.perRow;
+  switch (event.key) {
+    case 'ArrowDown': return done(() => moveTo(at < 0 ? 0 : at + live.perRow, event.shiftKey));
+    case 'ArrowUp': return done(() => moveTo(at < 0 ? 0 : at - live.perRow, event.shiftKey));
+    case 'ArrowLeft':
+    case 'ArrowRight':
+      if (tab.view === 'cols' && !tab.search) {
+        return done(async () => {
+          if (event.key !== ahead) return goUp();
+          const [item] = selected();
+          if (item?.kind === 'dir') { await go(item.path); moveTo(0); }
+        });
+      }
+      if (live.mode === 'tiles') return done(() => moveTo(at < 0 ? 0 : at + (event.key === ahead ? 1 : -1), event.shiftKey));
+      return;
+    case 'Home': return done(() => moveTo(0, event.shiftKey));
+    case 'End': return done(() => moveTo(live.items.length - 1, event.shiftKey));
+    case 'PageDown': return done(() => moveTo(at + page, event.shiftKey));
+    case 'PageUp': return done(() => moveTo(at - page, event.shiftKey));
+    case 'Enter': return done(() => { closeLayer(); const [item] = selected(); if (item) openItem(item); });
+    case ' ': return done(() => { if (isLooking()) closeLayer(); else if (selected()[0] && !isTrash()) look(selected()[0]); });
+    case 'Backspace': return done(goUp);
+    case 'Delete': return done(() => (event.shiftKey ? deleteNow() : trash()));
+    case 'F2': return done(rename);
+    case 'F5': return done(() => load());
+    case 'Escape': return done(() => (tab.search ? (cancelSearch(), drawBar(), drawContent(), drawStatus()) : select([])));
+    default: if (event.key.length === 1) done(() => typeAhead(event.key));
+  }
+}
+
+/* ---------- window ---------- */
+
+function applyTheme() {
+  const dark = settings.theme === 'dark' || (settings.theme === 'auto' && matchMedia('(prefers-color-scheme:dark)').matches);
+  document.documentElement.classList.toggle('dark', dark);
+}
+
+function drawLights() {
+  const light = (cls, icon, label, run) => el(`button.${cls}`, { title: label, 'aria-label': label, tabIndex: -1, onclick: run }, glyph(icon));
+  $('.lights').replaceChildren(
+    light('close', 'close', t('close'), appWindow.close),
+    light('min', 'minus', t('minimize'), appWindow.minimize),
+    light('max', 'full', t('maximize'), appWindow.toggleMaximize),
+  );
+}
+
+let pendingLoad;
+function backendEvent(event) {
+  if (event.type === 'found' && tab.search?.id === event.id) {
+    tab.search.items.push(...event.items);
+    drawContent();
+    drawStatus();
+  } else if (event.type === 'changed') {
+    const shown = tab.view === 'cols' ? tab.columns.map(c => c.path) : [here().path];
+    if (!tab.search && event.paths.some(p => shown.includes(p))) reloadSoon();
+  } else if (event.type === 'scan') {
+    scanEvent(event);
+  } else if (event.type === 'job') {
+    const ended = jobEvent(event);
+    if (!ended) return;
+    if (ended.rescued) rescued(ended.rescued);
+    else if (ended.problems.length) showProblems(ended.problems);
+    else if (ended.state === 'cancelled') toast(t('cancelled'));
+    refreshDisks().then(async () => {
+      await load();
+      const known = new Set(live.items.map(i => i.path));
+      const made = ended.created.filter(p => known.has(p));
+      if (made.length && ended.label !== 'undo' && !ended.rescued) select(made);
+    });
+  }
+}
+
+/** Waits while a name is being typed or something is dragged. */
+function reloadSoon() {
+  clearTimeout(pendingLoad);
+  pendingLoad = setTimeout(() => {
+    if (busy()) return reloadSoon();
+    remember();
+    load({ quiet: true });
+  }, 60);
+}
+
+/** Closing in the middle of a copy would leave half a file behind. */
+async function closing(event) {
+  if (!working()) return;
+  event.preventDefault();
+  const sure = await ask({
+    title: t('closeBusy'), text: t('closeBusyText'),
+    buttons: [{ label: t('closeStop'), value: true, style: 'danger' }, { label: t('closeWait'), value: false, style: 'main' }],
+  });
+  if (!sure) return;
+  await stopJobs();
+  appWindow.destroy();
+}
+
+async function start() {
+  i18n.setLanguage(settings.language);
+  applyTheme();
+  matchMedia('(prefers-color-scheme:dark)').addEventListener('change', applyTheme);
+  drawLights();
+  await onEvent(backendEvent);
+  const info = await call('start');
+  platform = info.platform;
+  document.documentElement.classList.toggle('native', mac());
+  setPlaces(info.places);
+  home = info.places.find(p => p.kind === 'home')?.path ?? '/';
+  setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });
+  await refreshDisks();
+  addEventListener('keydown', onKey);
+  watchHand();
+  addEventListener('contextmenu', e => { if (!/^(INPUT|PRE)$/.test(e.target.tagName)) e.preventDefault(); });
+  // Side buttons of the mouse.
+  addEventListener('mouseup', e => { if (e.button === 3) travel(-1); if (e.button === 4) travel(1); });
+  const maximized = async () => $('#window').classList.toggle('max', await appWindow.isMaximized());
+  appWindow.onResized(maximized);
+  appWindow.onClose(closing);
+  setInterval(async () => { await refreshDisks(); if (!busy()) redrawSidebar(); }, 5000);
+  openTab(info.first ?? home);
+  const look = async () => { await refreshHealth(); if (!busy()) redrawSidebar(); };
+  look();
+  setInterval(look, 30 * 60 * 1000);
+}
+
+start().catch(showError);

@@ -1,0 +1,590 @@
+// Drives the real interface in headless Chrome with real mouse and keyboard events.
+// Usage: node app/tests/ui.mjs <bridge program> <empty work folder> [only checks with this text]
+// Everything happens in a made-up home folder; the trash is private too.
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const [bridgeProgram, workArg, only = ''] = process.argv.slice(2);
+const work = fs.realpathSync(workArg);
+if (fs.readdirSync(work).length) throw new Error(`${work} is not empty`);
+const home = path.join(work, 'home');
+const shots = path.join(work, 'shots');
+const ui = path.join(import.meta.dirname, '../ui');
+
+/* ---------- made-up files ---------- */
+const at = (...p) => path.join(home, ...p);
+const write = (name, text = name) => { fs.mkdirSync(path.dirname(at(name)), { recursive: true }); fs.writeFileSync(at(name), text); };
+fs.mkdirSync(shots);
+for (const d of ['Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Desktop', 'پروژه‌ها', '.config', 'inbox']) fs.mkdirSync(at(d), { recursive: true });
+fs.writeFileSync(at('.config/user-dirs.dirs'), ['DESKTOP:Desktop', 'DOCUMENTS:Documents', 'DOWNLOAD:Downloads', 'PICTURES:Pictures', 'MUSIC:Music', 'VIDEOS:Videos']
+  .map(l => l.split(':')).map(([k, v]) => `XDG_${k}_DIR="$HOME/${v}"`).join('\n'));
+write('گزارش ماهانه.txt', 'سلام\nاین یک گزارش است.\nLine three');
+write('main.rs', 'fn main() {\n    println!("hi");\n}\n');
+write('<img src=x onerror=window.hacked=1>.txt');
+write('movie.mp4', 'not really');
+write('song.mp3', 'not really');
+write('archive.zip', 'x'.repeat(5000));
+write('.hidden-file');
+write('Documents/a.txt', 'new a');
+write('Documents/b.txt', 'b');
+write('inbox/a.txt', 'old a');
+write('پروژه‌ها/fily/src/lib.rs', '// lib');
+write('پروژه‌ها/fily/Cargo.toml', '[package]');
+write('پروژه‌ها/fily/package.json', '{}');
+write('پروژه‌ها/fily/node_modules/lib.rs', 'skip me');
+for (let i = 1; i <= 50000; i++) fs.closeSync(fs.openSync((i === 1 && fs.mkdirSync(at('many')), at('many', `فایل ${i}.txt`)), 'w'));
+for (let i = 1; i <= 4; i++) execFileSync('convert', ['-size', '900x600', `gradient:hsl(${i * 80},70%,60%)-hsl(${i * 80 + 60},80%,30%)`, at('Pictures', `عکس ${i}.png`)]);
+execFileSync('convert', ['-size', '600x900', 'plasma:tomato-steelblue', at('photo.jpg')]);
+
+/* ---------- programs ---------- */
+const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: at('.config'), XDG_DATA_HOME: path.join(work, 'data'), TMPDIR: work };
+fs.mkdirSync(env.XDG_DATA_HOME);
+const firstMatch = (stream, pattern) => new Promise((ok, no) => {
+  let all = '';
+  stream.on('data', d => { all += d; const m = all.match(pattern); if (m) ok(m[1]); });
+  stream.on('end', () => no(new Error(`ended: ${all}`)));
+});
+const bridge = spawn(bridgeProgram, [ui, home], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+const address = await firstMatch(bridge.stdout, /(http:\S+)\n/);
+const chrome = spawn('google-chrome', ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${path.join(work, 'chrome')}`, '--no-first-run',
+  '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--window-size=1120,700', 'about:blank'],
+{ stdio: ['ignore', 'ignore', 'pipe'] });
+const stop = () => { chrome.kill(); bridge.kill(); };
+process.on('exit', stop);
+const port = await firstMatch(chrome.stderr, /ws:\/\/127\.0\.0\.1:(\d+)/);
+const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(p => p.type === 'page');
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise(r => { socket.onopen = r; });
+const waiting = new Map();
+const errors = [];
+let calls = 0;
+socket.onmessage = ({ data }) => {
+  const m = JSON.parse(data);
+  if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); }
+  if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+  if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.description ?? a.value).join(' '));
+};
+const cdp = (method, params = {}) => new Promise((ok, no) => {
+  const id = ++calls;
+  waiting.set(id, m => (m.error ? no(new Error(`${method}: ${m.error.message}`)) : ok(m.result)));
+  socket.send(JSON.stringify({ id, method, params }));
+});
+await cdp('Runtime.enable');
+await cdp('Page.enable');
+await cdp('Emulation.setDeviceMetricsOverride', { width: 1120, height: 700, deviceScaleFactor: 1, mobile: false });
+
+/* ---------- hands and eyes ---------- */
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const js = async code => {
+  const r = await cdp('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+};
+const until = async (test, what, ms = 6000) => {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    last = typeof test === 'string' ? await js(test) : await test();
+    if (last) return last;
+    await sleep(25);
+  }
+  throw new Error(`waited in vain for: ${what ?? test}`);
+};
+const Q = JSON.stringify;
+const ALT = 1, CTRL = 2, SHIFT = 8;
+const mouse = (type, [x, y], more = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', ...more });
+const spot = async code => {
+  const p = await until(`(() => { const n = ${code}; if (!n) return null; if (n.closest?.('.health')) n.scrollIntoView({ block: 'nearest' }); const r = n.getBoundingClientRect(); return r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`, code);
+  return p;
+};
+const cell = name => `[...document.querySelectorAll('.cell')].filter(c => c.querySelector('.name')?.textContent === ${Q(name)}).at(-1)?.querySelector('.pic')`;
+const labelled = (selector, text) => `[...document.querySelectorAll(${Q(selector)})].find(n => n.textContent.includes(${Q(text)}))`;
+const click = async (code, { mods = 0, count = 1, button = 'left' } = {}) => {
+  const p = Array.isArray(code) ? code : await spot(code);
+  await mouse('mouseMoved', p, { button: 'none', modifiers: mods });
+  for (let i = 1; i <= count; i++) {
+    await mouse('mousePressed', p, { button, modifiers: mods, clickCount: i });
+    await mouse('mouseReleased', p, { button, modifiers: mods, clickCount: i });
+  }
+};
+const drag = async (from, to, { mods = 0, hold = 0, drop = true } = {}) => {
+  const a = Array.isArray(from) ? from : await spot(from);
+  const b = Array.isArray(to) ? to : await spot(to);
+  await mouse('mousePressed', a, { clickCount: 1 });
+  for (let i = 1; i <= 6; i++) await mouse('mouseMoved', [a[0] + (b[0] - a[0]) * i / 6, a[1] + (b[1] - a[1]) * i / 6], { buttons: 1, modifiers: mods });
+  if (hold) await sleep(hold);
+  if (drop) await mouse('mouseReleased', b, { modifiers: mods, clickCount: 1 });
+};
+const CODES = { Enter: 13, Escape: 27, Delete: 46, F2: 113, F5: 116, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, End: 35, Home: 36, Backspace: 8, ' ': 32, Tab: 9 };
+/** key('Ctrl+C'), key('F2'). `as` is what the key types in the current layout. */
+const key = async (name, as) => {
+  const parts = name.split(/\+(?=.)/);
+  const k = parts.pop();
+  const modifiers = parts.reduce((n, p) => n | { Ctrl: CTRL, Shift: SHIFT, Alt: ALT }[p], 0);
+  const letter = /^[A-Z]$/.test(k);
+  const event = { modifiers, key: as ?? (letter ? k.toLowerCase() : k), code: letter ? `Key${k}` : /^\d$/.test(k) ? `Digit${k}` : k === ' ' ? 'Space' : k, windowsVirtualKeyCode: CODES[k] ?? k.charCodeAt(0) };
+  const text = !modifiers && (letter || k === ' ') ? event.key : k === 'Enter' ? '\r' : undefined;
+  await cdp('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...event });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+};
+const type = text => cdp('Input.insertText', { text });
+const shot = async name => fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await cdp('Page.captureScreenshot')).data, 'base64'));
+const chosen = () => js(`[...document.querySelectorAll('.cell.sel .name')].map(n => n.textContent)`);
+const has = name => fs.existsSync(at(name));
+const title = () => js(`document.querySelector('#crumbs button:last-of-type')?.textContent`);
+const inFolder = name => until(async () => (await title()) === name, `folder ${name}`);
+const goHome = async () => { await click(`document.querySelector('#places .place')`); await inFolder('home'); };
+const quiet = () => until(`!document.querySelector('.job, #layer > *')`, 'nothing on top');
+const expect = (value, message) => { if (!value) throw new Error(message); };
+const same = (a, b) => expect(Q(a) === Q(b), `${Q(a)} is not ${Q(b)}`);
+
+let good = 0;
+const bad = [];
+const check = async (name, run) => {
+  if (!name.includes(only) && !name.startsWith('home opens')) return;
+  const from = Date.now();
+  try {
+    await run();
+    good++;
+    console.log(`ok    ${name} (${Date.now() - from} ms)`);
+  } catch (error) {
+    bad.push(name);
+    console.log(`FAIL  ${name}\n      ${error.message}`);
+    await shot(`fail-${bad.length}`);
+    await key('Escape'); await key('Escape');
+    await goHome().catch(() => {});
+  }
+};
+
+/* ---------- checks ---------- */
+await cdp('Page.navigate', { url: address });
+
+await check('home opens with places, disks and files', async () => {
+  await until(cell('main.rs') + ' != null');
+  await inFolder('home');
+  expect(await js(`document.querySelectorAll('.place').length`) >= 9, 'places are missing');
+  expect(await js(`document.documentElement.dir`) === 'rtl', 'not right to left');
+  expect(!await js(`!!${cell('.hidden-file')}`), 'hidden file is shown');
+  expect(await js(`document.querySelector('.cell .name').textContent`) !== 'archive.zip', 'folders are not first');
+  await until(`${cell('photo.jpg')}.querySelector('img')?.naturalWidth > 0`, 'thumbnail');
+  await shot('01-home-fa');
+});
+await check('file names are never run as HTML', async () => {
+  expect(!await js('window.hacked') && await js(`!!${cell('<img src=x onerror=window.hacked=1>.txt')}`), 'name was interpreted');
+});
+await check('fa and en have the same texts', async () => same(await js(`import('/js/i18n.js').then(m => m.missingKeys())`), []));
+await check('click, Ctrl+click, Shift+click', async () => {
+  await click(cell('main.rs'));
+  same(await chosen(), ['main.rs']);
+  await click(cell('movie.mp4'), { mods: CTRL });
+  same((await chosen()).sort(), ['main.rs', 'movie.mp4']);
+  await click(cell('main.rs'));
+  await click(cell('song.mp3'), { mods: SHIFT });
+  expect((await chosen()).length >= 3, 'range is too small');
+});
+await check('rubber band', async () => {
+  const [x, y] = await spot(cell('archive.zip'));
+  await key('Escape');
+  const box = await js(`(() => { const r = document.querySelector('.scroll').getBoundingClientRect(); return [r.x, r.y, r.right, r.bottom]; })()`);
+  await drag([box[0] + 14, box[3] - 8], [x + 40, y - 30], { drop: false });
+  await shot('02-band');
+  expect((await chosen()).length > 1, 'nothing was caught');
+  await mouse('mouseReleased', [x + 40, y - 30]);
+  expect(!await js(`!!document.querySelector('.band')`), 'the band stayed');
+});
+await check('double click, back, forward, up', async () => {
+  await click(cell('پروژه‌ها'), { count: 2 });
+  await inFolder('پروژه‌ها');
+  await click(cell('fily'), { count: 2 });
+  await inFolder('fily');
+  await click(`document.querySelector('[data-icon=back]')`);
+  await inFolder('پروژه‌ها');
+  await click(`document.querySelector('[data-icon=forward]')`);
+  await inFolder('fily');
+  await click(`document.querySelector('[data-icon=up]')`);
+  await inFolder('پروژه‌ها');
+  await until(async () => Q(await chosen()) === Q(['fily']), 'the folder we came from is selected');
+  await goHome();
+});
+await check('arrow keys follow the reading direction; typing jumps', async () => {
+  await click(cell('main.rs'));
+  const names = await js(`[...document.querySelectorAll('.cell')].sort((a, b) => a.dataset.i - b.dataset.i).map(c => c.querySelector('.name').textContent)`);
+  await key('ArrowLeft');
+  same(await chosen(), [names[names.indexOf('main.rs') + 1]]);
+  await key('ArrowRight');
+  same(await chosen(), ['main.rs']);
+  await key('S');
+  same(await chosen(), ['song.mp3']);
+});
+await check('new folder, name typed in place', async () => {
+  await click(`document.querySelector('[data-icon=plus]')`);
+  await until(`document.activeElement.className === 'rename'`, 'the name field');
+  await type('پوشهٔ من');
+  await shot('03-rename');
+  await key('Enter');
+  await until(() => has('پوشهٔ من'), 'folder on disk');
+  await until(async () => Q(await chosen()) === Q(['پوشهٔ من']), 'selected');
+});
+await check('F2 selects the name without its ending; undo', async () => {
+  await click(cell('main.rs'));
+  await key('F2');
+  await until(`document.activeElement.className === 'rename'`);
+  same(await js(`[document.activeElement.selectionStart, document.activeElement.selectionEnd]`), [0, 4]);
+  await type('start');
+  await key('Enter');
+  await until(() => has('start.rs') && !has('main.rs'), 'renamed');
+  await until(`!!${cell('start.rs')}`);
+  await key('Ctrl+Z');
+  await until(() => has('main.rs') && !has('start.rs'), 'undone');
+  await until(`!!${cell('main.rs')}`);
+});
+await check('warning for names Windows cannot open', async () => {
+  await click(cell('song.mp3'));
+  await key('F2');
+  await until(`document.activeElement.className === 'rename'`);
+  await js(`document.activeElement.select()`);
+  await type('a:b.mp3');
+  await key('Enter');
+  await until(labelled('.note', 'ویندوز') + ' != null');
+  await click(`document.querySelector('.note button')`);
+  await until(() => has('song.mp3'), 'undone from the note');
+  await until(`!!${cell('song.mp3')}`);
+});
+await check('copy and paste, also with a Persian keyboard', async () => {
+  await click(cell('archive.zip'));
+  await key('Ctrl+C', 'ز');
+  await click(cell('inbox'), { count: 2 });
+  await inFolder('inbox');
+  await key('Ctrl+V', 'ر');
+  await until(() => has('inbox/archive.zip'), 'copied');
+  expect(has('archive.zip'), 'the original is gone');
+  await until(`!!${cell('archive.zip')}`);
+});
+await check('conflict: keep both, skip, replace with undo', async () => {
+  await goHome();
+  await click(cell('Documents'), { count: 2 });
+  await inFolder('Documents');
+  const paste = async button => {
+    await click(cell('a.txt'));
+    await key('Ctrl+C');
+    await click(`document.querySelector('#places .place')`);
+    await inFolder('home');
+    await click(cell('inbox'), { count: 2 });
+    await inFolder('inbox');
+    await key('Ctrl+V');
+    await until(`!!document.querySelector('.dialog')`, 'question');
+    await shot('04-conflict');
+    await click(labelled('.dialog .btn', button));
+    await quiet();
+    await sleep(150);
+  };
+  const back = async () => { await goHome(); await click(cell('Documents'), { count: 2 }); await inFolder('Documents'); };
+  await paste('هر دو');
+  await until(() => fs.readdirSync(at('inbox')).filter(n => n.startsWith('a')).length === 3, 'both');
+  expect(fs.readFileSync(at('inbox/a.txt'), 'utf8') === 'old a', 'the old one changed');
+  await back(); await paste('رد شود');
+  expect(fs.readFileSync(at('inbox/a.txt'), 'utf8') === 'old a', 'skip replaced it');
+  await back(); await paste('جایگزین');
+  await until(() => fs.readFileSync(at('inbox/a.txt'), 'utf8') === 'new a', 'replaced');
+  await key('Ctrl+Z');
+  await until(() => has('inbox/a.txt') && fs.readFileSync(at('inbox/a.txt'), 'utf8') === 'old a', 'old one is back');
+  await quiet();
+  await goHome();
+});
+await check('drag moves, Ctrl+drag copies', async () => {
+  await drag(cell('movie.mp4'), cell('Videos'), { drop: false });
+  expect(await js(`!!document.querySelector('#ghost') && !!document.querySelector('.cell.drop')`), 'no feedback while dragging');
+  await shot('05-drag');
+  await mouse('mouseReleased', await spot(cell('Videos')));
+  await until(() => has('Videos/movie.mp4') && !has('movie.mp4'), 'moved');
+  await until(`!${cell('movie.mp4')}`);
+  await drag(cell('song.mp3'), labelled('.place', 'موسیقی'), { mods: CTRL });
+  await until(() => has('Music/song.mp3'), 'copied');
+  expect(has('song.mp3'), 'the original is gone');
+  await quiet();
+});
+await check('Escape cancels a drag; holding opens the folder', async () => {
+  await drag(cell('song.mp3'), cell('Videos'), { drop: false });
+  await key('Escape');
+  await mouse('mouseReleased', await spot(cell('Videos')));
+  await sleep(200);
+  expect(has('song.mp3') && !has('Videos/song.mp3'), 'it moved anyway');
+  await drag(cell('song.mp3'), cell('Videos'), { hold: 1300, drop: false });
+  await inFolder('Videos');
+  await key('Escape');
+  await mouse('mouseReleased', [400, 400]);
+  await goHome();
+});
+await check('trash, undo, put back, delete for good', async () => {
+  await click(cell('song.mp3'));
+  await key('Delete');
+  await until(() => !has('song.mp3'), 'gone');
+  await click(labelled('.note button', 'برگرداندن'));
+  await until(() => has('song.mp3'), 'back');
+  await until(`!!${cell('song.mp3')}`);
+  await click(cell('song.mp3'));
+  await key('Delete');
+  await until(() => !has('song.mp3'), 'gone again');
+  await click(labelled('.place', 'سطل'));
+  await until(`!!${cell('song.mp3')}`);
+  await shot('06-trash');
+  await click(cell('song.mp3'), { count: 2 });
+  await until(() => has('song.mp3'), 'put back');
+  await goHome();
+  await click(cell('song.mp3'));
+  await key('Shift+Delete');
+  await until(`!!document.querySelector('.dialog')`);
+  await key('Escape');
+  await quiet();
+  expect(has('song.mp3'), 'deleted without an answer');
+  await key('Shift+Delete');
+  await click(`document.querySelector('.dialog .danger')`);
+  await until(() => !has('song.mp3'), 'deleted');
+  await until(`!${cell('song.mp3')}`);
+  await quiet();
+});
+await check('Quick Look: text, picture, folder facts', async () => {
+  await click(cell('گزارش ماهانه.txt'));
+  await key(' ');
+  await until(`document.querySelector('.look pre')?.textContent.includes('این یک گزارش')`, 'text');
+  await shot('07-look-text');
+  await js(`getSelection().selectAllChildren(document.querySelector('.look pre')); addEventListener('keydown', e => { window.free = !e.defaultPrevented; }, { once: true })`);
+  await key('Ctrl+C');
+  expect(await js('window.free'), 'Ctrl+C took the file, not the marked text');
+  await key(' ');
+  await quiet();
+  await click(cell('photo.jpg'));
+  await key(' ');
+  await until(`document.querySelector('.look img')?.naturalWidth > 0`, 'picture');
+  await shot('08-look-picture');
+  await key('Escape');
+  await click(cell('Pictures'));
+  await key(' ');
+  await until(labelled('.look dd', '۴ فایل') + ' != null');
+  await shot('09-look-folder');
+  await key('Escape');
+  await quiet();
+});
+await check('search finds inside folders, skips node_modules', async () => {
+  await key('Ctrl+F');
+  await type('LIB');
+  await until(labelled('#status', '۱ نتیجه') + ` != null && !!${cell('lib.rs')}`, 'one result');
+  expect(await js(`document.activeElement.id`) === 'search', 'the search box lost the keyboard');
+  await shot('10-search');
+  await key('Escape');
+  await until(`!!${cell('main.rs')}`);
+});
+await check('list view, sorting, hidden files', async () => {
+  await key('Ctrl+2');
+  await until(`!!document.querySelector('.head-row')`);
+  const names = () => js(`[...document.querySelectorAll('.cell')].sort((a, b) => a.dataset.i - b.dataset.i).map(c => c.querySelector('.name').textContent)`);
+  await click(`document.querySelector('.head-row .c-size')`);
+  const files = (await names()).filter(n => n.includes('.'));
+  same(files[0], 'photo.jpg');
+  await shot('11-list');
+  await key('Ctrl+H');
+  await until(`!!${cell('.hidden-file')}`);
+  await key('Ctrl+H');
+  await click(`document.querySelector('.head-row .c-name')`);
+});
+await check('column view', async () => {
+  await key('Ctrl+3');
+  await until(`document.querySelectorAll('.columns .pane').length === 2`, 'two columns');
+  await click(cell('پروژه‌ها'));
+  await inFolder('پروژه‌ها');
+  await click(cell('fily'));
+  await inFolder('fily');
+  await until(`document.querySelectorAll('.columns .pane').length === 4`, 'four columns');
+  await shot('12-columns');
+  await key('ArrowRight');
+  await inFolder('پروژه‌ها');
+  await key('Ctrl+1');
+  await until(`!!document.querySelector('.tile')`);
+  await goHome();
+});
+await check('50,000 files: opens fast, few elements, End works', async () => {
+  const from = Date.now();
+  await click(cell('many'), { count: 2 });
+  await inFolder('many');
+  await until(`!!${cell('فایل 1.txt')}`);
+  const took = Date.now() - from;
+  expect(await js(`document.querySelectorAll('.cell').length`) < 200, 'too many elements');
+  await key('End');
+  await until(`!!${cell('فایل 50000.txt')}`);
+  same(await chosen(), ['فایل 50000.txt']);
+  await key('Ctrl+A');
+  await until(labelled('#status', '۵۰٬۰۰۰ مورد از ۵۰٬۰۰۰') + ' != null');
+  console.log(`      50,000 files on screen in ${took} ms`);
+  expect(took < 3000, `took ${took} ms`);
+  await goHome();
+});
+await check('changes made by other programs appear', async () => {
+  write('from-outside.txt');
+  await until(`!!${cell('from-outside.txt')}`);
+  fs.unlinkSync(at('from-outside.txt'));
+  await until(`!${cell('from-outside.txt')}`);
+});
+await check('a click survives a redraw between press and release', async () => {
+  const p = await spot(`document.querySelectorAll('.place')[2]`);
+  await mouse('mousePressed', p, { clickCount: 1 });
+  write('meanwhile.txt');
+  await sleep(500);
+  await mouse('mouseReleased', p, { clickCount: 1 });
+  await inFolder('Documents');
+  await goHome();
+});
+await check('tabs', async () => {
+  await key('Ctrl+T');
+  await until(`document.querySelectorAll('.tab').length === 2`);
+  await click(cell('Pictures'), { count: 2 });
+  await inFolder('Pictures');
+  await until(`document.querySelectorAll('.cell img').length === 4 && [...document.querySelectorAll('.cell img')].every(i => i.naturalWidth)`, 'four thumbnails');
+  await shot('13-tabs');
+  await click(`document.querySelectorAll('.tab')[0]`);
+  await inFolder('home');
+  await key('Ctrl+Tab');
+  await inFolder('Pictures');
+  await key('Ctrl+W');
+  await until(`document.querySelectorAll('.tab').length === 1`);
+  await inFolder('home');
+});
+await check('menus stay inside the window', async () => {
+  await click(cell('main.rs'), { button: 'right' });
+  await until(`!!document.querySelector('.menu')`);
+  await shot('14-menu');
+  const fits = `(() => { const r = document.querySelector('.menu').getBoundingClientRect(); return r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`;
+  expect(await js(fits), 'cut off');
+  await key('Escape');
+  await click([20, 690], { button: 'right' });
+  await quiet();
+});
+await check('typed address, wrong address', async () => {
+  await key('Ctrl+L');
+  await until(`document.activeElement.id === 'address'`);
+  await type('~/Documents/');
+  await key('Enter');
+  await inFolder('Documents');
+  await key('Ctrl+L');
+  await type('/nowhere/at/all');
+  await key('Enter');
+  await until(`!!document.querySelector('.note')`, 'message');
+  expect(await js(`document.activeElement.id`) === 'address', 'the field closed');
+  await key('Escape');
+  errors.length = 0; // This one was provoked.
+  await goHome();
+});
+await check('a big copy shows progress, can pause and be cancelled', async () => {
+  fs.mkdirSync(at('big'));
+  execFileSync('dd', ['if=/dev/urandom', `of=${at('big/one.bin')}`, 'bs=1M', 'count=300', 'status=none']);
+  for (let i = 2; i <= 4; i++) fs.linkSync(at('big/one.bin'), at(`big/${i}.bin`));
+  await until(`!!${cell('big')}`);
+  await drag(cell('big'), cell('inbox'), { mods: CTRL });
+  await until(`!!document.querySelector('.job')`, 'job card');
+  await click(`document.querySelector('.job button')`);
+  const width = () => js(`document.querySelector('.job .line i')?.style.width`);
+  // The piece being written may still finish.
+  await until(async () => { const before = await width(); await sleep(600); return before && before === await width(); }, 'standing still');
+  await shot('15-job');
+  await click(`document.querySelectorAll('.job button')[1]`);
+  await until(`!document.querySelector('.job')`, 'card is gone');
+  await until(labelled('.note', 'لغو شد') + ' != null');
+  const left = has('inbox/big') ? fs.readdirSync(at('inbox/big')).filter(n => n.includes('tmp') || fs.statSync(at('inbox/big', n)).size !== 300 << 20) : [];
+  same(left, []);
+});
+
+/* The disk page gets made-up answers: a test must not check or repair real disks. */
+const SICK = {
+  drive: { id: 'x', device: '/dev/fake', model: 'ST250 <b>', bus: '', size: 250e9, spinning: true,
+    smart: { failing: false, hours: 3127, temperature: 26, reallocated: 8, pending: 0, uncorrectable: 8, reported: 3, cable: 0, life: null },
+    volumes: [
+      { device: '/dev/fake1', label: 'BackUp', fs: 'ntfs', size: 1, free: 1, mounted: true, system: false, check: 'ntfsfix -n /dev/fake1', repair: 'ntfsfix -d /dev/fake1', lock: 'rescue-first' },
+      { device: '/dev/fake2', label: 'Good', fs: 'ext4', size: 1, free: 1, mounted: true, system: false, check: 'e2fsck -f -n /dev/fake2', repair: 'e2fsck -f -y /dev/fake2', lock: null }] },
+  findings: [{ code: 'uncorrectable', level: 'bad', n: 8, device: null }, { code: 'reallocated', level: 'watch', n: 8, device: null }],
+  verdict: 'bad', first: { time: 1798000000 }, log: null, strays: [{ name: '/media/me/Old', path: home }],
+};
+const openSick = () => js(`import('/js/health.js').then(m => { m.openHealth('/dev/fake1'); })`);
+const asked = () => js('window.asked.map(a => a.join(" "))');
+await check('disk page: the real one opens and only reads', async () => {
+  await click(labelled('.place', 'دیسک سیستم'), { button: 'right' });
+  await click(labelled('.menu button', 'سلامت دیسک'));
+  await until(`!!document.querySelector('.verdict')`, 'the report', 15000);
+  await shot('18-health-real');
+  await key('Escape');
+  await quiet();
+});
+await check('disk page: findings, locked repair, rescue', async () => {
+  await js(`(() => { const b = window.__FILY_BRIDGE__; const real = window.realCall = b.call; window.asked = []; window.answers = { health: ${Q(SICK)}, health_check: false, health_repair: true, health_scan: 77, health_rescue: 78, unmount: null, mount: null, job: null };
+    b.call = async (name, input) => { if (!(name in window.answers)) return real(name, input); if (name !== 'health') window.asked.push([name, input.device ?? '', input.command ?? input.action ?? input.to ?? '']); return structuredClone(window.answers[name]); }; })()`);
+  await openSick();
+  await until(labelled('.findings b', '۸ سکتور قابل اصلاح نیست') + ' != null');
+  await shot('19-health-sick');
+  const buttons = row => js(`[...document.querySelectorAll('.volume')[${row}].querySelectorAll('button')].map(b => b.textContent + (b.disabled ? '-' : ''))`);
+  same(await buttons(0), ['نجات فایل‌ها', 'بررسی', 'تعمیر-']);
+  same(await buttons(1), ['نجات فایل‌ها', 'بررسی', 'تعمیر']);
+  await click(`document.querySelectorAll('.volume')[0].querySelector('button')`);
+  await click(labelled('.dialog .btn', 'خانه'));
+  await until(async () => Q(await asked()) === Q([`health_rescue /dev/fake1 ${home}`]), 'rescue was asked for');
+  await quiet();
+});
+await check('disk page: checking unmounts first and mounts again', async () => {
+  await js('window.asked = []');
+  await openSick();
+  await click(`document.querySelectorAll('.volume')[1].querySelectorAll('button')[1]`);
+  await until(`document.querySelector('.dialog .code')?.textContent === 'e2fsck -f -n /dev/fake2'`, 'the command is shown');
+  await click(`document.querySelector('.dialog .main')`);
+  await until(labelled('.volume', 'خطا دارد') + ' != null');
+  same(await asked(), ['unmount /dev/fake2 ', 'health_check /dev/fake2 ', 'mount /dev/fake2 ']);
+});
+await check('disk page: repair only after agreeing to the exact command', async () => {
+  await js('window.asked = []');
+  const press = () => click(`document.querySelectorAll('.volume')[1].querySelectorAll('button')[2]`);
+  await press();
+  await until(`document.querySelector('.dialog .code')?.textContent === 'e2fsck -f -y /dev/fake2'`, 'the command is shown');
+  await shot('20-repair');
+  await key('Enter'); // The safe answer has the keyboard.
+  await until(`!!document.querySelector('.verdict')`);
+  same(await asked(), []);
+  await press();
+  await click(`document.querySelector('.dialog .danger')`);
+  await until(labelled('.note', 'تعمیر تمام شد') + ' != null');
+  same(await asked(), ['unmount /dev/fake2 ', 'health_repair /dev/fake2 e2fsck -f -y /dev/fake2', 'mount /dev/fake2 ']);
+});
+await check('disk page: scan map, pause, result', async () => {
+  await js('window.asked = []');
+  await click(labelled('.surface button', 'اسکن سریع'));
+  await until(labelled('.surface p', 'منتظر') + ' != null');
+  const send = event => js(`import('/js/health.js').then(m => { m.scanEvent(${Q({ type: 'scan', id: 77, device: '/dev/fake1', slow: 1, speed: 1e8, total: 4e8, ...event })}); })`);
+  await send({ state: 'running', read: 1e8, bad: 0, map: 'g'.repeat(99) + 's' + '.'.repeat(300) });
+  same(await js(`['g', 's', 'b'].map(c => document.querySelectorAll('.squares .' + c).length)`), [99, 1, 0]);
+  await click(labelled('.surface button', 'توقف'));
+  await until(labelled('.surface button', 'ادامه') + ' != null');
+  await click(labelled('.surface button', 'ادامه'));
+  await send({ state: 'done', read: 4e8, bad: 8192, map: 'g'.repeat(399) + 'b', files: ['/media/x/<i>photo.jpg'], unknown: false });
+  await until(labelled('.paths li', '<i>photo.jpg') + ' != null');
+  await js(`document.querySelector('.health').scrollTop = 9999`);
+  await shot('21-scan');
+  same(await asked(), ['health_scan /dev/fake1 ', 'job  pause', 'job  resume']);
+  await key('Escape');
+  await quiet();
+  await js('window.__FILY_BRIDGE__.call = window.realCall');
+});
+await check('English, dark', async () => {
+  const pick = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); await quiet(); };
+  await pick('تیره');
+  await pick('English');
+  await until(`document.documentElement.dir === 'ltr'`);
+  await until(labelled('.place', 'Downloads') + ' != null');
+  await sleep(300);
+  await shot('16-home-en-dark');
+  await key('Ctrl+2');
+  await until(`!!document.querySelector('.head-row')`);
+  await shot('17-list-en-dark');
+  await cdp('Page.reload');
+  await until(`document.documentElement.dir === 'ltr' && !!document.querySelector('.head-row')`, 'settings are remembered');
+});
+await check('no errors in the console', async () => same(errors, []));
+
+console.log(`\n${good} passed, ${bad.length} failed`);
+stop();
+process.exit(bad.length ? 1 : 0);

@@ -1,0 +1,10 @@
+//! Decides what happens to each file in a backup: which rule applies and how
+//! the file is compared with the copy that already exists.
+
+mod config;
+mod detect;
+mod engine;
+
+pub use config::*;
+pub use detect::{Rebuildable, detect};
+pub use engine::*;

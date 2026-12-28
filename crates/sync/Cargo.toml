@@ -1,0 +1,21 @@
+[package]
+name = "fily-sync"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+fily-rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# `pure` avoids a C toolchain, so Windows and macOS builds stay simple.
+blake3 = { version = "1", features = ["pure"] }
+redb = "3"
+fs4 = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,18 @@
+[package]
+name = "fily-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fily"
+path = "src/main.rs"
+
+[dependencies]
+fily-rules.workspace = true
+fily-sync.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,97 @@
+# Builds the installers. A tag like v0.1.0 also makes a draft release.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            # The oldest one, so the app also starts on older systems.
+            os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+          - name: Windows
+            os: windows-latest
+            bundles: msi,nsis
+          - name: macOS
+            os: macos-latest
+            bundles: app,dmg
+            # One app for both Intel and Apple processors.
+            target: universal-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev patchelf file rpm
+      - name: Installers
+        working-directory: app
+        shell: bash
+        env:
+          # Not a real signature, but without one Apple processors refuse to start the app.
+          APPLE_SIGNING_IDENTITY: "-"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npx --yes @tauri-apps/cli@2.12.1 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) }} -- --locked
+      - name: Command line tool
+        shell: bash
+        run: |
+          mkdir -p out
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo build --locked --release -p fily-cli --target aarch64-apple-darwin
+            cargo build --locked --release -p fily-cli --target x86_64-apple-darwin
+            lipo -create -output out/fily target/{aarch64,x86_64}-apple-darwin/release/fily
+          else
+            cargo build --locked --release -p fily-cli
+            cp target/release/fily$([ "$RUNNER_OS" = Windows ] && echo .exe) out/
+          fi
+          tar -czf "out/fily-cli-$RUNNER_OS.tar.gz" -C out fily$([ "$RUNNER_OS" = Windows ] && echo .exe)
+          find target -path '*/release/bundle/*' -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' \) \
+            -exec cp {} out/ \;
+          rm -f out/fily out/fily.exe
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Fily-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      # A draft: nobody sees it until it is published by hand.
+      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --generate-notes --title "Fily $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

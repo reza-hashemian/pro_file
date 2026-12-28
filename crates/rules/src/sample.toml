@@ -1,0 +1,36 @@
+name = "work"
+source = "/home/me/work"
+
+[destination]
+# With `disk`, the disk is found by its id, wherever it is mounted (Linux).
+# Without it, `path` must be a full path.
+# disk = "uuid:1234-ABCD"
+# path = "backup/work"
+path = "/media/me/BackUp/work"
+
+[ignore]
+gitignore    = true
+ignore_files = [".backupignore"]
+rebuildable  = ["python-venv", "node", "next", "rust", "pycache", "cachedir"]
+vm_images    = "ask"                   # ask, copy, skip
+always_keep  = [".env*", "*.sqlite"]   # kept even when .gitignore says no
+
+# The first group that matches wins. Everything else uses "size+mtime".
+# by = "hash", "sample", "size+mtime", "size" or "skip"
+[[compare]]
+match = ["*.py", "*.js", "*.ts", "*.rs", "*.md", "*.txt", "*.html", "*.toml", "*.json"]
+by    = "hash"
+
+[[compare]]
+match = ["*.mp4", "*.mkv", "*.mov", "*.mp3", "*.wav"]
+by    = "size"
+
+[links]
+supported   = "keep"      # keep, record, skip
+unsupported = "record"    # record, skip
+
+[safety]
+replaced      = "versions"   # versions, overwrite
+gone_from_src = "archive"    # archive, leave, delete
+keep_days     = 30           # 0 keeps old versions forever
+stall_seconds = 20

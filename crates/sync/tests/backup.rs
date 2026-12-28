@@ -1,0 +1,410 @@
+//! Whole backups on real folders. Set `FILY_TEST_DIR` to run them on another disk.
+#![cfg(unix)]
+
+use fily_rules::{Config, Rules};
+use fily_sync::*;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+struct Setup {
+    _dir: tempfile::TempDir,
+    source: PathBuf,
+    dest: PathBuf,
+    extra: String,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let base = std::env::var_os("FILY_TEST_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = tempfile::Builder::new()
+            .prefix("fily-test [02] ")
+            .tempdir_in(base)
+            .unwrap();
+        let (source, dest) = (dir.path().join("[02]-کار"), dir.path().join("backup"));
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&dest).unwrap();
+        let setup = Self {
+            _dir: dir,
+            source,
+            dest,
+            extra: String::new(),
+        };
+        Destination::init(setup.rules().config()).unwrap();
+        setup
+    }
+
+    fn rules(&self) -> Arc<Rules> {
+        let text = format!(
+            "name='t'\nsource='{}'\n[destination]\npath='{}'\n{}",
+            self.source.display(),
+            self.dest.display(),
+            self.extra
+        );
+        Arc::new(Rules::new(Config::parse(&text).unwrap()).unwrap())
+    }
+
+    fn write(&self, rel: &str, text: impl AsRef<[u8]>) {
+        let path = self.source.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn plan_with(&self, options: &Options) -> Plan {
+        let rules = self.rules();
+        let dest = Destination::open(rules.config()).unwrap();
+        let mut worker = Worker::new(Duration::from_secs(5));
+        plan(&rules, &dest, &mut worker, options, &mut |_, _| {}).unwrap()
+    }
+
+    fn try_sync(&self, options: &Options) -> Result<Report, Error> {
+        let rules = self.rules();
+        let mut dest = Destination::open(rules.config())?;
+        let mut worker = Worker::new(Duration::from_secs(5));
+        let plan = plan(&rules, &dest, &mut worker, options, &mut |_, _| {})?;
+        execute(&plan, &rules, &mut dest, &mut worker, &mut |_| {})
+    }
+
+    fn sync(&self) -> Report {
+        self.try_sync(&Options::default()).unwrap()
+    }
+
+    fn stored(&self, rel: &str) -> String {
+        fs::read_to_string(self.dest.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    fn has(&self, rel: &str) -> bool {
+        self.dest.join(rel).symlink_metadata().is_ok()
+    }
+
+    /// The single file with this name below `versions` or `archive`.
+    fn aside(&self, kind: &str, rel: &str) -> Option<String> {
+        let runs = fs::read_dir(self.dest.join(".backup-state").join(kind)).ok()?;
+        runs.flatten()
+            .find_map(|run| fs::read_to_string(run.path().join(rel)).ok())
+    }
+}
+
+fn set_time(path: &Path, time: SystemTime) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+/// Same size, same time, different content: only reading the file reveals it.
+fn change_secretly(path: &Path, text: &str) {
+    let before = path.metadata().unwrap();
+    assert_eq!(before.len(), text.len() as u64);
+    fs::write(path, text).unwrap();
+    set_time(path, before.modified().unwrap());
+}
+
+#[test]
+fn everything_that_used_to_get_stuck() {
+    let s = Setup::new();
+    s.write("app/package.json", "{}");
+    s.write("app/node_modules/a/index.js", "x");
+    s.write("app/.gitignore", ".env\nprivate/\ncache/\n");
+    s.write("app/.env", "KEY=1");
+    s.write("app/private/.env", "KEY=2");
+    s.write("app/private/other", "x");
+    s.write("app/cache/big", "x");
+    s.write("py/env/pyvenv.cfg", "");
+    s.write("py/main.py", "print()");
+    s.write("[02]-work/a.txt", "a");
+    s.write("نام | نام/متن.txt", "سلام");
+    s.write("end /x", "x");
+    s.write("con.txt", "x");
+    symlink("..", s.source.join("app/loop")).unwrap();
+    symlink("nowhere", s.source.join("broken")).unwrap();
+    symlink("/proc/self", s.source.join("absolute")).unwrap();
+    let fifo = std::ffi::CString::new(s.source.join("pipe").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc_mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let _socket = std::os::unix::net::UnixListener::bind(s.source.join("sock"));
+
+    let report = s.sync();
+    assert!(report.is_complete(), "{:#?}", report.issues);
+    assert!(report.issues.iter().any(|i| i.path.ends_with("pipe")));
+    assert_eq!(report.links, 3);
+
+    assert!(!s.has("app/node_modules") && !s.has("py/env") && !s.has("app/cache"));
+    assert!(!s.has("app/private/other"));
+    assert_eq!(s.stored("app/.env"), "KEY=1");
+    assert_eq!(s.stored("app/private/.env"), "KEY=2");
+    assert_eq!(s.stored("[02]-work/a.txt"), "a");
+    assert_eq!(s.stored("نام %7C نام/متن.txt"), "سلام");
+    assert_eq!(s.stored("end%20/x"), "x");
+    assert_eq!(s.stored("%63on.txt"), "x");
+    assert_eq!(
+        fs::read_link(s.dest.join("app/loop")).unwrap(),
+        Path::new("..")
+    );
+    assert!(!s.has("pipe"));
+
+    let again = s.sync();
+    assert_eq!((again.copied, again.links, again.archived), (0, 0, 0));
+    assert!(s.plan_with(&Options::default()).is_up_to_date());
+}
+
+unsafe extern "C" {
+    #[link_name = "mkfifo"]
+    fn libc_mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+}
+
+#[test]
+fn text_is_compared_by_content_and_video_is_not() {
+    let s = Setup::new();
+    s.write("a.py", "one");
+    s.write("film.mp4", "one");
+    s.write("data.csv", "one");
+    s.sync();
+    for name in ["a.py", "film.mp4", "data.csv"] {
+        change_secretly(&s.source.join(name), "two");
+    }
+    let report = s.sync();
+    assert_eq!((report.copied, report.replaced), (1, 1));
+    assert_eq!(s.stored("a.py"), "two");
+    assert_eq!(s.stored("film.mp4"), "one");
+    assert_eq!(s.aside("versions", "a.py").unwrap(), "one");
+
+    let full = Options {
+        full: true,
+        ..Options::default()
+    };
+    assert_eq!(s.try_sync(&full).unwrap().copied, 2);
+    assert_eq!(s.stored("film.mp4"), "two");
+}
+
+#[test]
+fn video_can_be_sampled() {
+    let mut s = Setup::new();
+    s.extra = "[[compare]]\nmatch=['*.mp4']\nby='sample'".into();
+    let mut film = vec![7u8; 9 << 20];
+    s.write("film.mp4", &film);
+    s.sync();
+    assert_eq!(s.sync().copied, 0);
+    let time = s
+        .source
+        .join("film.mp4")
+        .metadata()
+        .unwrap()
+        .modified()
+        .unwrap();
+    *film.last_mut().unwrap() = 8;
+    s.write("film.mp4", &film);
+    set_time(&s.source.join("film.mp4"), time);
+    assert_eq!(s.sync().copied, 1);
+}
+
+#[test]
+fn damage_in_the_backup_is_found_and_repaired() {
+    let s = Setup::new();
+    s.write("a.py", "good");
+    s.sync();
+    change_secretly(&s.dest.join("a.py"), "evil");
+    let rules = s.rules();
+    let dest = Destination::open(rules.config()).unwrap();
+    let mut worker = Worker::new(Duration::from_secs(5));
+    let checked = verify(&dest, &mut worker, &mut |_, _| {}).unwrap();
+    assert_eq!(checked.issues[0].kind, IssueKind::Damaged);
+    drop(dest);
+
+    let full = Options {
+        full: true,
+        ..Options::default()
+    };
+    let plan = s.plan_with(&full);
+    let damaged = Action::Copy {
+        reason: Reason::Damaged,
+    };
+    assert!(plan.steps.iter().any(|step| step.action == damaged));
+    s.try_sync(&full).unwrap();
+    assert_eq!(s.stored("a.py"), "good");
+}
+
+#[test]
+fn files_already_in_the_destination_are_adopted_or_left_alone() {
+    let s = Setup::new();
+    s.write("a.py", "same");
+    fs::write(s.dest.join("a.py"), "same").unwrap();
+    fs::write(s.dest.join("mine.txt"), "not from the source").unwrap();
+    let report = s.sync();
+    assert_eq!((report.copied, report.same), (0, 1));
+    assert_eq!(s.stored("mine.txt"), "not from the source");
+}
+
+#[test]
+fn removed_files_go_to_the_archive() {
+    let s = Setup::new();
+    s.write("dir/a.txt", "a");
+    s.write("b.txt", "b");
+    s.sync();
+    fs::remove_dir_all(s.source.join("dir")).unwrap();
+    assert_eq!(s.sync().archived, 1);
+    assert!(!s.has("dir"));
+    assert_eq!(s.aside("archive", "dir/a.txt").unwrap(), "a");
+}
+
+#[test]
+fn newly_excluded_files_keep_their_old_copy() {
+    let s = Setup::new();
+    s.write("a.log", "a");
+    s.write("b.txt", "b");
+    s.sync();
+    s.write(".backupignore", "*.log\n");
+    assert_eq!(s.plan_with(&Options::default()).kept_despite_rules, 1);
+    s.sync();
+    assert_eq!(s.stored("a.log"), "a");
+}
+
+#[test]
+fn an_empty_or_mostly_missing_source_changes_nothing() {
+    let s = Setup::new();
+    for i in 0..30 {
+        s.write(&format!("d/{i}.txt"), "x");
+    }
+    s.write("keep.txt", "x");
+    s.sync();
+    fs::remove_dir_all(s.source.join("d")).unwrap();
+    assert!(matches!(
+        s.plan_with(&Options::default()).blocked,
+        Some(Blocked::MassRemoval {
+            gone: 30,
+            known: 31
+        })
+    ));
+    fs::remove_file(s.source.join("keep.txt")).unwrap();
+    assert!(matches!(
+        s.try_sync(&Options::default()),
+        Err(Error::Refused(_))
+    ));
+    assert_eq!(s.stored("d/7.txt"), "x");
+
+    let allow = Options {
+        allow_mass_removal: true,
+        ..Options::default()
+    };
+    assert_eq!(s.try_sync(&allow).unwrap().archived, 31);
+}
+
+#[test]
+fn an_unreadable_folder_is_not_a_deleted_folder() {
+    let s = Setup::new();
+    s.write("locked/a.txt", "a");
+    s.write("b.txt", "b");
+    s.sync();
+    let locked = s.source.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let enforced = fs::read_dir(&locked).is_err();
+    let report = s.sync();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(report.archived, 0);
+    assert_eq!(s.stored("locked/a.txt"), "a");
+    // Some disks ignore permissions; then there is no error to report.
+    assert_eq!(report.is_complete(), !enforced);
+}
+
+#[test]
+fn a_folder_that_was_a_link_is_not_written_through() {
+    let s = Setup::new();
+    s.write("lib/a.txt", "a");
+    symlink("lib", s.source.join("lib64")).unwrap();
+    s.sync();
+    fs::remove_file(s.source.join("lib64")).unwrap();
+    s.write("lib64/a.txt", "different");
+    s.sync();
+    assert_eq!(s.stored("lib/a.txt"), "a");
+    assert_eq!(s.stored("lib64/a.txt"), "different");
+
+    // And back again: a folder replaced by a link.
+    fs::remove_dir_all(s.source.join("lib64")).unwrap();
+    symlink("lib", s.source.join("lib64")).unwrap();
+    s.sync();
+    assert!(s.dest.join("lib64").is_symlink());
+    assert_eq!(s.stored("lib/a.txt"), "a");
+    assert_eq!(s.aside("versions", "lib64/a.txt").unwrap(), "different");
+    assert!(s.plan_with(&Options::default()).is_up_to_date());
+}
+
+#[test]
+fn only_a_prepared_destination_is_used() {
+    let s = Setup::new();
+    fs::remove_dir_all(s.dest.join(".backup-state")).unwrap();
+    assert!(matches!(
+        s.try_sync(&Options::default()),
+        Err(Error::Refused(_))
+    ));
+    let mut inside = Config::clone(s.rules().config());
+    inside.destination.path = s.source.join("backup");
+    fs::create_dir(&inside.destination.path).unwrap();
+    assert!(matches!(Destination::init(&inside), Err(Error::Refused(_))));
+    inside.destination.path = "/media/nobody/Missing Disk".into();
+    assert!(matches!(Destination::init(&inside), Err(Error::Refused(_))));
+}
+
+#[test]
+fn two_backups_cannot_share_a_destination() {
+    let s = Setup::new();
+    let rules = s.rules();
+    let first = Destination::open(rules.config()).unwrap();
+    assert!(matches!(
+        Destination::open(rules.config()),
+        Err(Error::Refused(_))
+    ));
+    drop(first);
+    let mut other = rules.config().clone();
+    other.name = "other".into();
+    assert!(matches!(Destination::open(&other), Err(Error::Refused(_))));
+}
+
+#[test]
+fn restore_gives_back_the_original() {
+    let s = Setup::new();
+    s.write("README", "upper");
+    s.write("Readme", "lower");
+    s.write("a|b?/x: y.py", "x");
+    s.write("50%25.txt", "x");
+    s.write("run.sh", "#!/bin/sh");
+    fs::create_dir(s.source.join("empty")).unwrap();
+    fs::set_permissions(s.source.join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+    symlink("a|b?", s.source.join("link")).unwrap();
+    s.sync();
+    let names: Vec<String> = fs::read_dir(&s.dest)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap().to_lowercase())
+        .collect();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        names.len(),
+        "names clash on Windows: {names:?}"
+    );
+
+    let back = s.source.with_file_name("back");
+    let dest = Destination::open_existing(&s.dest).unwrap();
+    let mut worker = Worker::new(Duration::from_secs(5));
+    let report = restore(&dest, &back, &mut worker, &mut |_, _| {}).unwrap();
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    let read = |rel: &str| fs::read_to_string(back.join(rel)).unwrap();
+    assert_eq!(
+        (read("README"), read("Readme")),
+        ("upper".into(), "lower".into())
+    );
+    assert_eq!(read("a|b?/x: y.py"), "x");
+    assert_eq!(read("50%25.txt"), "x");
+    assert!(back.join("empty").is_dir());
+    assert_eq!(fs::read_link(back.join("link")).unwrap(), Path::new("a|b?"));
+    let mode = back.join("run.sh").metadata().unwrap().permissions().mode();
+    let original = s
+        .source
+        .join("run.sh")
+        .metadata()
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode, original);
+    assert!(restore(&dest, &back, &mut worker, &mut |_, _| {}).is_err());
+}

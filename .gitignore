@@ -1,0 +1,5 @@
+/target
+/app/src-tauri/gen
+/dist
+# Notes about one computer, not for others.
+/design.html

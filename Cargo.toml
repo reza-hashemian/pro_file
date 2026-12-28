@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+# Listed by hand: `crates/*` fails when the project path contains [brackets].
+members = ["crates/rules", "crates/sync", "crates/cli", "crates/files", "crates/disk", "app/src-tauri"]
+# The window needs system web libraries; build it with `-p fily-app`.
+default-members = ["crates/rules", "crates/sync", "crates/cli", "crates/files", "crates/disk"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+fily-rules = { path = "crates/rules" }
+fily-sync = { path = "crates/sync" }
+fily-files = { path = "crates/files" }
+fily-disk = { path = "crates/disk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+
+# Hashing in unoptimised code makes the tests ten times slower.
+[profile.dev.package."*"]
+opt-level = 2

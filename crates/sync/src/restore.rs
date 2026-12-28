@@ -1,0 +1,168 @@
+use serde::Serialize;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::copy::{copy_to_temp, hash_file, make_link, set_mode};
+use crate::index::Record;
+use crate::worker::{JobError, Worker};
+use crate::{Destination, Error, Issue, IssueKind, names};
+
+#[derive(Debug, Default, Serialize)]
+pub struct RestoreReport {
+    pub files: usize,
+    pub links: usize,
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct VerifyReport {
+    pub good: usize,
+    /// Stored before their hash was known, so there is nothing to compare with.
+    pub without_hash: usize,
+    pub issues: Vec<Issue>,
+}
+
+fn issue(path: &str, error: &JobError) -> Issue {
+    let kind = match error {
+        JobError::Stalled => IssueKind::Stalled,
+        JobError::Io(e) if e.kind() == io::ErrorKind::NotFound => IssueKind::Missing,
+        _ => IssueKind::Io,
+    };
+    Issue::new(path, kind, error)
+}
+
+/// Where a stored path goes. Windows keeps the safe spelling, it has no other.
+fn original(path: &str) -> Option<PathBuf> {
+    let decoded = names::decode_path(path)?;
+    Some(if cfg!(windows) {
+        path.split('/').collect()
+    } else {
+        decoded
+    })
+}
+
+/// Rebuilds the source in `to`, which must be empty or missing.
+pub fn restore(
+    dest: &Destination,
+    to: &Path,
+    worker: &mut Worker,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<RestoreReport, Error> {
+    if to.exists() && fs::read_dir(to).map_err(Error::io(to))?.next().is_some() {
+        return Err(Error::Refused(format!(
+            "{} is not empty. Restore into a new folder so nothing gets overwritten",
+            to.display()
+        )));
+    }
+    fs::create_dir_all(to).map_err(Error::io(to))?;
+    let (inside, root) = (
+        to.canonicalize().map_err(Error::io(to))?,
+        dest.root.canonicalize().map_err(Error::io(&dest.root))?,
+    );
+    if inside.starts_with(&root) {
+        return Err(Error::Refused(
+            "cannot restore into the backup itself".into(),
+        ));
+    }
+
+    let mut report = RestoreReport::default();
+    let total = dest.index.records.len();
+    let mut dirs = Vec::new();
+    // Links wait until every file is in place, so nothing is written through one.
+    let mut links = Vec::new();
+    for (i, (path, record)) in dest.index.records.iter().enumerate() {
+        on_progress(i, total);
+        let Some(rel) = original(path) else {
+            report
+                .issues
+                .push(Issue::new(path, IssueKind::Io, "unsafe name, skipped"));
+            continue;
+        };
+        let target = to.join(rel);
+        match record {
+            Record::Dir { mode } => {
+                fs::create_dir_all(&target).map_err(Error::io(&target))?;
+                dirs.push((target, *mode));
+            }
+            Record::Link {
+                target: points_to,
+                to_dir,
+                ..
+            } => links.push((path, target, points_to, *to_dir)),
+            Record::File { mode, hash, .. } => {
+                let from = dest.root.join(path);
+                let out = target.clone();
+                match worker.run(move |token| copy_to_temp(&from, &out, token)) {
+                    Ok(copied) => {
+                        set_mode(&target, *mode);
+                        report.files += 1;
+                        if hash.as_ref().is_some_and(|h| *h != copied.hash) {
+                            report.issues.push(Issue::new(
+                                path,
+                                IssueKind::Damaged,
+                                "restored, but its content differs from what was backed up",
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        report.issues.push(issue(path, &error));
+                        worker.check_alive(path)?;
+                    }
+                }
+            }
+        }
+    }
+    for (path, at, points_to, to_dir) in links {
+        let made = names::unescape_text(points_to)
+            .ok_or_else(|| io::Error::other("unusable link target"))
+            .and_then(|raw| make_link(&raw, &at, to_dir));
+        match made {
+            Ok(()) => report.links += 1,
+            Err(e) => report.issues.push(Issue::new(
+                path,
+                IssueKind::Io,
+                format!("link to \"{points_to}\" could not be created: {e}"),
+            )),
+        }
+    }
+    // Last and deepest first: a read-only folder would refuse its own files.
+    for (dir, mode) in dirs.into_iter().rev() {
+        set_mode(&dir, mode);
+    }
+    Ok(report)
+}
+
+/// Reads the whole backup again and compares it with the recorded hashes.
+pub fn verify(
+    dest: &Destination,
+    worker: &mut Worker,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<VerifyReport, Error> {
+    let mut report = VerifyReport::default();
+    let total = dest.index.records.len();
+    for (i, (path, record)) in dest.index.records.iter().enumerate() {
+        on_progress(i, total);
+        let Record::File { hash, .. } = record else {
+            continue;
+        };
+        let Some(expected) = hash else {
+            report.without_hash += 1;
+            continue;
+        };
+        let file = dest.root.join(path);
+        match worker.run(move |token| hash_file(&file, token)) {
+            Ok(found) if found == *expected => report.good += 1,
+            Ok(_) => report.issues.push(Issue::new(
+                path,
+                IssueKind::Damaged,
+                "content differs from what was backed up",
+            )),
+            Err(error) => {
+                report.issues.push(issue(path, &error));
+                worker.check_alive(path)?;
+            }
+        }
+    }
+    Ok(report)
+}

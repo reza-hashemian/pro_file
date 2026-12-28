@@ -1,0 +1,29 @@
+[package]
+name = "fily-files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+fily-sync.workspace = true
+fily-disk.workspace = true
+fily-rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3 = { version = "1", features = ["pure"] }
+dirs = "6"
+encoding_rs = "0.8"
+fs4 = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+notify = "8"
+open = "5"
+trash = "5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+sysinfo = { version = "0.37", default-features = false, features = ["disk"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,72 @@
+use serde::Serialize;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+/// The window translates the code. `detail` is the system's own message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Code {
+    NotFound,
+    Denied,
+    Exists,
+    NoSpace,
+    ReadOnly,
+    InvalidName,
+    NameTooLong,
+    IntoItself,
+    NoTrash,
+    CannotUndo,
+    /// Copied, but the original stayed because something in it was not copied.
+    OriginalKept,
+    Special,
+    BadRequest,
+    /// Something else is using it.
+    Busy,
+    /// Not on this system yet.
+    Unsupported,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Failure {
+    pub code: Code,
+    pub path: String,
+    pub detail: String,
+}
+
+pub type Result<T> = std::result::Result<T, Failure>;
+
+impl Failure {
+    pub fn new(code: Code, path: &Path, detail: impl ToString) -> Self {
+        Self {
+            code,
+            path: path.to_string_lossy().into_owned(),
+            detail: detail.to_string(),
+        }
+    }
+
+    pub fn io(path: &Path, error: &io::Error) -> Self {
+        let code = match error.kind() {
+            ErrorKind::NotFound => Code::NotFound,
+            ErrorKind::PermissionDenied => Code::Denied,
+            ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty => Code::Exists,
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Code::NoSpace,
+            ErrorKind::ReadOnlyFilesystem => Code::ReadOnly,
+            ErrorKind::InvalidFilename => Code::NameTooLong,
+            ErrorKind::ResourceBusy => Code::Busy,
+            ErrorKind::Unsupported => Code::Unsupported,
+            _ => Code::Other,
+        };
+        Self::new(code, path, error)
+    }
+}
+
+pub(crate) trait At<T> {
+    fn at(self, path: &Path) -> Result<T>;
+}
+
+impl<T> At<T> for io::Result<T> {
+    fn at(self, path: &Path) -> Result<T> {
+        self.map_err(|e| Failure::io(path, &e))
+    }
+}

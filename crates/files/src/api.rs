@@ -1,0 +1,586 @@
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::error::{At, Code, Failure, Result};
+use crate::ops::{self, Control, OnConflict, Transfer, check_name, check_not_inside, rename_new};
+use crate::text::Needle;
+use crate::trashcan::{self, Trashed};
+use crate::{Item, Picture, free_name, list, path_of, places, preview, search, token_of};
+
+type Send_ = dyn Fn(Value) + Send + Sync;
+
+/// One step back. Several belong together when a file was replaced.
+enum Undo {
+    /// Remove what was created. It goes to the trash, never away for good.
+    Created(Vec<PathBuf>),
+    Moved(Vec<(PathBuf, PathBuf)>),
+    Trashed(Vec<Trashed>),
+}
+
+struct Step {
+    label: &'static str,
+    parts: Vec<Undo>,
+}
+
+const UNDO_LIMIT: usize = 100;
+
+struct Inner {
+    send: Box<Send_>,
+    cache: PathBuf,
+    undo: Mutex<Vec<Step>>,
+    jobs: Mutex<HashMap<u64, Arc<Control>>>,
+    next_job: AtomicU64,
+    /// The newest search or measurement; older ones stop when it changes.
+    search: AtomicU64,
+    measure: AtomicU64,
+    watcher: Mutex<Option<(RecommendedWatcher, HashSet<PathBuf>)>>,
+    decoding: Gate,
+    first: Mutex<Option<PathBuf>>,
+}
+
+/// Lets a few callers through at a time.
+#[derive(Default)]
+struct Gate {
+    inside: Mutex<usize>,
+    left: Condvar,
+}
+
+struct Turn<'a>(&'a Gate);
+
+impl Gate {
+    const ROOM: usize = 3;
+
+    fn enter(&self) -> Turn<'_> {
+        let mut inside = self.inside.lock().unwrap();
+        while *inside >= Self::ROOM {
+            inside = self.left.wait(inside).unwrap();
+        }
+        *inside += 1;
+        Turn(self)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.inside.lock().unwrap() -= 1;
+        self.0.left.notify_one();
+    }
+}
+
+fn decode_url(text: &str) -> String {
+    let b = text.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The one door between the window and the file system.
+#[derive(Clone)]
+pub struct App(Arc<Inner>);
+
+fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|e| Failure::new(Code::BadRequest, Path::new(""), e))
+}
+
+fn paths(tokens: &[String]) -> Result<Vec<PathBuf>> {
+    tokens.iter().map(|t| path_of(t)).collect()
+}
+
+pub(crate) fn answer(value: impl serde::Serialize) -> Result<Value> {
+    serde_json::to_value(value).map_err(|e| Failure::new(Code::Other, Path::new(""), e))
+}
+
+#[derive(Deserialize)]
+struct At1 {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct Many {
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    path: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Find {
+    path: String,
+    text: String,
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Into_ {
+    paths: Vec<String>,
+    to: String,
+}
+
+#[derive(Deserialize)]
+struct Move {
+    paths: Vec<String>,
+    to: String,
+    copy: bool,
+    #[serde(default = "keep")]
+    on_conflict: OnConflict,
+}
+
+fn keep() -> OnConflict {
+    OnConflict::Keep
+}
+
+#[derive(Deserialize)]
+struct Job {
+    id: u64,
+    action: String,
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Device {
+    device: String,
+}
+
+impl App {
+    /// `send` delivers events to the window. `cache` holds small pictures.
+    pub fn new(cache: PathBuf, send: impl Fn(Value) + Send + Sync + 'static) -> Self {
+        let app = Self(Arc::new(Inner {
+            send: Box::new(send),
+            cache,
+            undo: Mutex::default(),
+            jobs: Mutex::default(),
+            next_job: AtomicU64::new(1),
+            search: AtomicU64::new(0),
+            measure: AtomicU64::new(0),
+            watcher: Mutex::new(None),
+            decoding: Gate::default(),
+            first: Mutex::default(),
+        }));
+        app.start_watching();
+        app
+    }
+
+    /// Runs one command. Some take long, so never call this on the UI thread.
+    pub fn call(&self, name: &str, input: Value) -> Result<Value> {
+        match name {
+            "start" => answer(json!({
+                "platform": std::env::consts::OS,
+                "places": places::places(),
+                "first": self.0.first.lock().unwrap().as_deref().map(token_of),
+            })),
+            "disks" => answer(places::disks()),
+            "health_all" => self.health_all(),
+            "health" => self.health(&args::<Device>(input)?.device),
+            "health_check" => self.health_check(&args::<Device>(input)?.device),
+            "health_repair" => self.health_repair(&args(input)?),
+            "health_scan" => self.health_scan(args(input)?),
+            "health_rescue" => self.health_rescue(&args(input)?),
+            "mount" => answer(places::udisks("mount", &args::<Device>(input)?.device)?),
+            "unmount" => answer(places::udisks("unmount", &args::<Device>(input)?.device)?),
+            "list" => self.list(&path_of(&args::<At1>(input)?.path)?),
+            "watch" => {
+                self.watch(paths(&args::<Many>(input)?.paths)?);
+                Ok(Value::Null)
+            }
+            "info" => self.info(&path_of(&args::<At1>(input)?.path)?),
+            "measure" => self.measure(&paths(&args::<Many>(input)?.paths)?),
+            "text" => answer(preview::text(&path_of(&args::<At1>(input)?.path)?)?),
+            "search" => self.search(args(input)?),
+            "new_folder" => self.new_folder(args(input)?),
+            "rename" => self.rename(args(input)?),
+            "conflicts" => self.conflicts(args(input)?),
+            "transfer" => self.transfer(args(input)?),
+            "job" => self.job(&args(input)?),
+            "trash" => self.trash(&paths(&args::<Many>(input)?.paths)?),
+            "delete" => self.delete(&paths(&args::<Many>(input)?.paths)?),
+            "undo" => self.undo(),
+            "trash_list" => answer(trashcan::list()?),
+            "trash_restore" => answer(trashcan::restore(&args::<Ids>(input)?.ids)?),
+            "trash_purge" => answer(trashcan::purge(&args::<Ids>(input)?.ids)?),
+            "open" => {
+                let path = path_of(&args::<At1>(input)?.path)?;
+                open::that_detached(&path).at(&path)?;
+                Ok(Value::Null)
+            }
+            "terminal" => answer(places::open_terminal(&path_of(&args::<At1>(input)?.path)?)?),
+            _ => Err(Failure::new(
+                Code::BadRequest,
+                Path::new(name),
+                "unknown command",
+            )),
+        }
+    }
+
+    /// Answers `/<token>?edge=<pixels>`, the address used in the window's images.
+    pub fn picture(&self, address: &str) -> Result<Picture> {
+        let (path, query) = address.split_once('?').unwrap_or((address, ""));
+        let token = decode_url(path.trim_start_matches('/'));
+        let edge = query
+            .split('&')
+            .find_map(|part| part.strip_prefix("edge=")?.parse().ok())
+            .unwrap_or(128u32);
+        // Decoding a photo takes much memory, so only a few at once.
+        let _turn = self.0.decoding.enter();
+        preview::picture(&path_of(&token)?, edge.clamp(16, 2400), &self.0.cache)
+    }
+
+    /// The folder to show first, for example from the command line.
+    pub fn open_at(&self, dir: Option<PathBuf>) {
+        *self.0.first.lock().unwrap() = dir;
+    }
+
+    pub(crate) fn send(&self, event: Value) {
+        (self.0.send)(event);
+    }
+
+    fn remember(&self, label: &'static str, parts: Vec<Undo>) {
+        let mut undo = self.0.undo.lock().unwrap();
+        undo.push(Step { label, parts });
+        if undo.len() > UNDO_LIMIT {
+            undo.remove(0);
+        }
+    }
+
+    fn list(&self, dir: &Path) -> Result<Value> {
+        let items = list(dir)?;
+        let mut crumbs: Vec<Value> = dir
+            .ancestors()
+            .map(|p| {
+                let name = p.file_name().unwrap_or(p.as_os_str());
+                json!({ "name": name.to_string_lossy(), "path": token_of(p) })
+            })
+            .collect();
+        crumbs.reverse();
+        answer(json!({
+            "path": token_of(dir),
+            "crumbs": crumbs,
+            "items": items,
+            "free": fs4::available_space(dir).unwrap_or(0),
+        }))
+    }
+
+    fn info(&self, path: &Path) -> Result<Value> {
+        let item = Item::read(path).at(path)?;
+        let meta = path.symlink_metadata().at(path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let created = meta
+            .created()
+            .ok()
+            .map(|t| fily_sync::time::to_ns(t) / 1_000_000);
+        answer(json!({
+            "item": item,
+            "folder": path.parent().map(|p| p.to_string_lossy()),
+            "mode": fily_sync::copy::mode(&meta).map(|m| format!("{m:03o}")),
+            "created": created,
+            "portable": ops::is_portable(&name),
+        }))
+    }
+
+    /// Size of folders. Stops early when a newer request arrives.
+    fn measure(&self, paths: &[PathBuf]) -> Result<Value> {
+        let mine = self.0.measure.fetch_add(1, Ordering::SeqCst) + 1;
+        let (mut files, mut bytes) = (0, 0);
+        for path in paths {
+            let sum = ops::measure(path, &mut || self.0.measure.load(Ordering::SeqCst) == mine);
+            files += sum.0;
+            bytes += sum.1;
+        }
+        let complete = self.0.measure.load(Ordering::SeqCst) == mine;
+        answer(json!({ "files": files, "bytes": bytes, "complete": complete }))
+    }
+
+    /// Results arrive as events. An empty text only stops the current search.
+    fn search(&self, find: Find) -> Result<Value> {
+        self.0.search.store(find.id, Ordering::SeqCst);
+        let needle = Needle::new(&find.text);
+        let root = path_of(&find.path)?;
+        if needle.is_empty() {
+            return Ok(Value::Null);
+        }
+        let go_on = || self.0.search.load(Ordering::SeqCst) == find.id;
+        let limited = search::search(&root, &needle, &go_on, &mut |items| {
+            self.send(json!({ "type": "found", "id": find.id, "items": items }));
+        });
+        answer(json!({ "limited": limited, "current": go_on() }))
+    }
+
+    fn new_folder(&self, input: Named) -> Result<Value> {
+        let dir = path_of(&input.path)?;
+        check_name(&dir, &input.name)?;
+        let path = free_name(&dir.join(&input.name));
+        fs::create_dir(&path).at(&path)?;
+        self.remember("new-folder", vec![Undo::Created(vec![path.clone()])]);
+        answer(token_of(&path))
+    }
+
+    fn rename(&self, input: Named) -> Result<Value> {
+        let from = path_of(&input.path)?;
+        let dir = from.parent().unwrap_or(&from);
+        check_name(dir, &input.name)?;
+        let to = dir.join(&input.name);
+        if to != from {
+            rename_new(&from, &to).at(&to)?;
+            self.remember("rename", vec![Undo::Moved(vec![(from, to.clone())])]);
+        }
+        answer(json!({
+            "path": token_of(&to),
+            "portable": ops::is_portable(&input.name),
+        }))
+    }
+
+    /// What the window must ask before `transfer`.
+    fn conflicts(&self, input: Into_) -> Result<Value> {
+        let to = path_of(&input.to)?;
+        let mut names = Vec::new();
+        for path in paths(&input.paths)? {
+            check_not_inside(&path, &to)?;
+            let name = path.file_name().unwrap_or_default();
+            if path.parent() != Some(&to) && to.join(name).symlink_metadata().is_ok() {
+                names.push(name.to_string_lossy().into_owned());
+            }
+        }
+        answer(json!({ "names": names }))
+    }
+
+    fn transfer(&self, input: Move) -> Result<Value> {
+        let to = path_of(&input.to)?;
+        let mut items = Vec::new();
+        let mut in_the_way = Vec::new();
+        let mut taken = HashSet::new();
+        for from in paths(&input.paths)? {
+            check_not_inside(&from, &to)?;
+            let Some(name) = from.file_name() else {
+                continue;
+            };
+            let mut target = to.join(name);
+            let same_place = from.parent() == Some(&to);
+            if same_place && !input.copy {
+                continue;
+            }
+            let exists = target.symlink_metadata().is_ok();
+            match input.on_conflict {
+                _ if !exists => {}
+                OnConflict::Skip if !same_place => continue,
+                OnConflict::Replace if !same_place => in_the_way.push(target.clone()),
+                _ => target = free_name(&target),
+            }
+            // Two selected files with one name, for example from search results.
+            if !taken.insert(target.clone()) {
+                target = free_name(&target.with_file_name(format!(
+                    "{} (2)",
+                    target.file_name().unwrap_or_default().to_string_lossy()
+                )));
+                taken.insert(target.clone());
+            }
+            items.push((from, target));
+        }
+        if items.is_empty() {
+            return Ok(Value::Null);
+        }
+        let mut parts = Vec::new();
+        if !in_the_way.is_empty() {
+            parts.push(Undo::Trashed(trashcan::put(&in_the_way)?));
+        }
+        let label = if input.copy { "copy" } else { "move" };
+        let transfer = Transfer {
+            items,
+            copy: input.copy,
+        };
+        answer(self.start_job(label, transfer, Some(parts)).0)
+    }
+
+    /// Registers a job, so that the pause and cancel buttons reach it.
+    pub(crate) fn new_job(&self) -> (u64, Arc<Control>) {
+        let id = self.0.next_job.fetch_add(1, Ordering::SeqCst);
+        let control = Arc::new(Control::default());
+        self.0.jobs.lock().unwrap().insert(id, control.clone());
+        (id, control)
+    }
+
+    pub(crate) fn end_job(&self, id: u64) {
+        self.0.jobs.lock().unwrap().remove(&id);
+    }
+
+    /// `undo` holds steps already done for this job. `None`: the job is an undo itself.
+    fn start_job(
+        &self,
+        label: &'static str,
+        transfer: Transfer,
+        undo: Option<Vec<Undo>>,
+    ) -> (u64, JoinHandle<()>) {
+        let (id, control) = self.new_job();
+        let app = self.clone();
+        let thread = std::thread::spawn(move || {
+            let count = transfer.items.len();
+            let outcome = transfer.run(&control, &mut |progress| {
+                app.send(json!({
+                    "type": "job", "id": id, "label": label, "count": count,
+                    "state": "running", "progress": progress,
+                }));
+            });
+            app.end_job(id);
+            let created: Vec<String> = outcome.done.iter().map(|(_, to)| token_of(to)).collect();
+            if let Some(mut parts) = undo {
+                if !outcome.done.is_empty() {
+                    parts.push(if transfer.copy {
+                        Undo::Created(outcome.done.into_iter().map(|(_, to)| to).collect())
+                    } else {
+                        Undo::Moved(outcome.done)
+                    });
+                }
+                if !parts.is_empty() {
+                    app.remember(label, parts);
+                }
+            }
+            app.send(json!({
+                "type": "job", "id": id, "label": label, "count": count,
+                "state": if outcome.cancelled { "cancelled" } else { "done" },
+                "problems": outcome.problems, "created": created,
+            }));
+        });
+        (id, thread)
+    }
+
+    fn job(&self, input: &Job) -> Result<Value> {
+        if let Some(control) = self.0.jobs.lock().unwrap().get(&input.id) {
+            match input.action.as_str() {
+                "pause" => control.pause(),
+                "resume" => control.resume(),
+                _ => control.cancel(),
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    fn trash(&self, paths: &[PathBuf]) -> Result<Value> {
+        let trashed = trashcan::put(paths)?;
+        let can_undo = !trashed.is_empty();
+        if can_undo {
+            self.remember("trash", vec![Undo::Trashed(trashed)]);
+        }
+        answer(json!({ "can_undo": can_undo }))
+    }
+
+    /// Cannot be undone; the window asks first.
+    fn delete(&self, paths: &[PathBuf]) -> Result<Value> {
+        for path in paths {
+            ops::remove(path).at(path)?;
+        }
+        Ok(Value::Null)
+    }
+
+    fn undo(&self) -> Result<Value> {
+        let Some(step) = self.0.undo.lock().unwrap().pop() else {
+            return Ok(Value::Null);
+        };
+        for part in step.parts.into_iter().rev() {
+            match part {
+                Undo::Created(mut made) => {
+                    made.retain(|p| p.symlink_metadata().is_ok());
+                    if !made.is_empty() {
+                        trashcan::put(&made)?;
+                    }
+                }
+                Undo::Trashed(items) => {
+                    trashcan::put_back(items)?;
+                }
+                Undo::Moved(moved) => {
+                    let back: Vec<_> = moved.into_iter().map(|(a, b)| (b, a)).collect();
+                    let transfer = Transfer {
+                        items: back,
+                        copy: false,
+                    };
+                    // Moving back may mean copying to another disk, so it runs as a
+                    // job that the window shows. The steps before it must wait.
+                    let (_, thread) = self.start_job("undo", transfer, None);
+                    let _ = thread.join();
+                }
+            }
+        }
+        answer(json!({ "label": step.label }))
+    }
+
+    /// Tells the window which folders changed, at most a few times a second.
+    fn start_watching(&self) {
+        let (tell, told) = mpsc::channel::<PathBuf>();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            if event.kind.is_access() {
+                return;
+            }
+            for path in event.paths {
+                let _ = tell.send(path);
+            }
+        });
+        // Without a watcher everything works, only F5 is needed to see changes.
+        *self.0.watcher.lock().unwrap() = watcher.ok().map(|w| (w, HashSet::new()));
+        let app = Arc::downgrade(&self.0);
+        std::thread::spawn(move || {
+            while let Ok(first) = told.recv() {
+                let mut changed = HashSet::from([first]);
+                let until = Instant::now() + Duration::from_millis(200);
+                while let Ok(path) =
+                    told.recv_timeout(until.saturating_duration_since(Instant::now()))
+                {
+                    changed.insert(path);
+                }
+                let Some(app) = app.upgrade() else { return };
+                let watched = match &*app.watcher.lock().unwrap() {
+                    Some((_, dirs)) => dirs.clone(),
+                    None => return,
+                };
+                let dirs: HashSet<String> = changed
+                    .iter()
+                    .flat_map(|p| [Some(p.as_path()), p.parent()])
+                    .flatten()
+                    .filter(|p| watched.contains(*p))
+                    .map(token_of)
+                    .collect();
+                if !dirs.is_empty() {
+                    (app.send)(json!({ "type": "changed", "paths": dirs }));
+                }
+            }
+        });
+    }
+
+    fn watch(&self, dirs: Vec<PathBuf>) {
+        let mut guard = self.0.watcher.lock().unwrap();
+        let Some((watcher, current)) = &mut *guard else {
+            return;
+        };
+        let wanted: HashSet<PathBuf> = dirs.into_iter().collect();
+        for old in current.difference(&wanted) {
+            let _ = watcher.unwatch(old);
+        }
+        let mut now: HashSet<PathBuf> = current.intersection(&wanted).cloned().collect();
+        for new in wanted.difference(current) {
+            if watcher.watch(new, RecursiveMode::NonRecursive).is_ok() {
+                now.insert(new.clone());
+            }
+        }
+        *current = now;
+    }
+}
