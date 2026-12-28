@@ -300,11 +300,14 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::collections::HashSet;
 
+    /// Windows keeps the spelling of the backup, where no two names clash.
+    #[cfg(not(windows))]
     #[test]
     fn names_that_differ_in_case_both_get_a_place() {
+        use std::cell::RefCell;
+        use std::collections::HashSet;
+
         // A disk like that of a Mac.
         let disk = RefCell::new(HashSet::new());
         let fold = |p: &Path| p.to_string_lossy().to_lowercase();
