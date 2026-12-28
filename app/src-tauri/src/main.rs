@@ -1,7 +1,7 @@
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use fily_files::App;
+use pro_file_files::App;
 use serde_json::Value;
 use tauri::async_runtime::spawn_blocking;
 use tauri::{Emitter, Manager, State, http};
@@ -38,7 +38,7 @@ fn main() {
             let handle = tauri.handle().clone();
             let cache = tauri.path().app_cache_dir()?.join("pictures");
             let app = App::new(cache, move |event| {
-                let _ = handle.emit("fily", event);
+                let _ = handle.emit("pro-file", event);
             });
             app.open_at(first);
             tauri.manage(app);

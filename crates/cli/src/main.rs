@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
-use fily_rules::{Config, Decision, Rules, Why};
-use fily_sync::{
+use pro_file_rules::{Config, Decision, Rules, Why};
+use pro_file_sync::{
     Action, Destination, Issue, Options, Plan, Worker, execute, plan, restore, verify,
 };
 use std::collections::BTreeMap;
@@ -79,7 +79,7 @@ fn worker_for(rules: &Rules) -> Worker {
 
 fn run(command: Command) -> Result<bool, Box<dyn Error>> {
     match command {
-        Command::Sample => print!("{}", fily_rules::SAMPLE),
+        Command::Sample => print!("{}", pro_file_rules::SAMPLE),
         Command::Init { rules } => {
             let root = Destination::init(load(&rules)?.config())?;
             println!("Ready: {}", root.display());
@@ -206,7 +206,7 @@ fn make_plan(
     dest: &mut Destination,
     worker: &mut Worker,
     options: &Options,
-) -> Result<Plan, fily_sync::Error> {
+) -> Result<Plan, pro_file_sync::Error> {
     let mut line = Progress::new();
     let plan = plan(rules, dest, worker, options, &mut |i, n| {
         line.show(|| format!("comparing {i}/{n}"))

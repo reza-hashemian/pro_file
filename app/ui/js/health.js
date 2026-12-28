@@ -70,7 +70,7 @@ function volumeRow(volume) {
     : volume.lock ? t(`l-${volume.lock}`) : t('h-fs-unknown');
   const checkable = volume.check && volume.lock !== 'system';
   return el('div.volume', {},
-    el('div', {}, el('b', { dir: 'auto' }, nameOf(volume)), el('small', {}, `${volume.fs} ${volume.device}`), el('p', {}, state)),
+    el('div', {}, el('div.title', {}, el('b', { dir: 'auto' }, nameOf(volume)), el('small', {}, `${volume.fs} ${volume.device}`)), el('p', {}, state)),
     volume.mounted && !volume.system && el('button.btn', { onclick: () => rescue(volume) }, t('h-rescue')),
     checkable && el('button.btn', { disabled: busy, onclick: () => check(volume) }, t('h-check')),
     checkable && el('button.btn', { disabled: busy || !!volume.lock, title: volume.lock ? t(`l-${volume.lock}`) : null, onclick: () => repair(volume) }, t('h-repair')));

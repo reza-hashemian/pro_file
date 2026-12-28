@@ -10,9 +10,9 @@ import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, 
 const { t } = i18n;
 const settings = { language: 'fa', theme: 'auto', view: 'tiles', hidden: false, sort: 'name', desc: false };
 try {
-  Object.assign(settings, JSON.parse(localStorage.getItem('fily') ?? '{}'));
+  Object.assign(settings, JSON.parse(localStorage.getItem('pro-file') ?? '{}'));
 } catch { /* Broken settings are the same as none. */ }
-const save = () => localStorage.setItem('fily', JSON.stringify(settings));
+const save = () => localStorage.setItem('pro-file', JSON.stringify(settings));
 
 let home = '/';
 let platform = 'linux';

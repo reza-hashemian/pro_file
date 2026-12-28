@@ -1,4 +1,4 @@
-use fily_rules::{Config, STATE_DIR};
+use pro_file_rules::{Config, STATE_DIR};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::{self, File};

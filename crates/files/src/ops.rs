@@ -1,4 +1,4 @@
-use fily_sync::{copy, names, time};
+use pro_file_sync::{copy, names, time};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs;
@@ -401,7 +401,7 @@ impl Mover<'_> {
     fn file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         // Written under another name first, so a half file never looks finished.
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = to.with_file_name(format!(".fily-{}-{id}.part", std::process::id()));
+        let tmp = to.with_file_name(format!(".pro-file-{}-{id}.part", std::process::id()));
         let result = self
             .contents(from, &tmp)
             .and_then(|()| rename_new(&tmp, to));

@@ -1,4 +1,4 @@
-use fily_sync::{copy, time};
+use pro_file_sync::{copy, time};
 use serde::Serialize;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};

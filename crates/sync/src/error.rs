@@ -62,7 +62,7 @@ impl IssueKind {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Issue {
-    #[serde(serialize_with = "fily_rules::lossy")]
+    #[serde(serialize_with = "pro_file_rules::lossy")]
     pub path: PathBuf,
     pub kind: IssueKind,
     pub message: String,

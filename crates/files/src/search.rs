@@ -1,4 +1,4 @@
-use fily_rules::{Rebuildable, detect};
+use pro_file_rules::{Rebuildable, detect};
 use std::fs;
 use std::path::Path;
 

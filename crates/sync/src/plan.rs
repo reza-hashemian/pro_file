@@ -1,4 +1,4 @@
-use fily_rules::{GoneFromSource, LinkPolicy, Method, Rules};
+use pro_file_rules::{GoneFromSource, LinkPolicy, Method, Rules};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

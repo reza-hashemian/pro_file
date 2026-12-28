@@ -1,4 +1,4 @@
-use fily_rules::{Decision, Folder, FolderDecision, Method, Rules, Why, lossy};
+use pro_file_rules::{Decision, Folder, FolderDecision, Method, Rules, Why, lossy};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};

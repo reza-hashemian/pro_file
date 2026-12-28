@@ -1,6 +1,6 @@
-//! The disk health page: joins `fily-disk` with the jobs and events of the window.
+//! The disk health page: joins `pro-file-disk` with the jobs and events of the window.
 
-use fily_disk::{Drive, History, Range, Reading, Rescued, Scan, Volume};
+use pro_file_disk::{Drive, History, Range, Reading, Rescued, Scan, Volume};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -40,13 +40,13 @@ fn now() -> u64 {
 fn memory() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("fily/disks")
+        .join("pro-file/disks")
 }
 
 /// The volume and its drive, read again each time: disks come and go.
 fn find(device: &str) -> Result<(Drive, Volume)> {
     let path = Path::new(device);
-    fily_disk::drives()
+    pro_file_disk::drives()
         .at(path)?
         .into_iter()
         .find_map(|drive| {
@@ -78,18 +78,18 @@ fn inside(volume: &Volume, bad: &[Range]) -> Vec<Range> {
 impl App {
     /// How each volume's disk is doing, for the dots in the sidebar.
     pub(crate) fn health_all(&self) -> Result<Value> {
-        let drives = fily_disk::drives().at(Path::new(""))?;
+        let drives = pro_file_disk::drives().at(Path::new(""))?;
         let mut all = serde_json::Map::new();
         for drive in &drives {
             let history = remember(drive);
-            let findings = fily_disk::judge(drive, &history);
+            let findings = pro_file_disk::judge(drive, &history);
             // Things about one volume say nothing about its neighbours.
             for volume in &drive.volumes {
-                let about = |f: &&fily_disk::Finding| {
+                let about = |f: &&pro_file_disk::Finding| {
                     f.code != "full" && f.device.as_ref().is_none_or(|d| *d == volume.device)
                 };
                 let mine: Vec<_> = findings.iter().filter(about).cloned().collect();
-                all.insert(volume.device.clone(), json!(fily_disk::verdict(&mine)));
+                all.insert(volume.device.clone(), json!(pro_file_disk::verdict(&mine)));
             }
         }
         Ok(all.into())
@@ -98,13 +98,13 @@ impl App {
     pub(crate) fn health(&self, device: &str) -> Result<Value> {
         let (drive, volume) = find(device)?;
         let history = remember(&drive);
-        let findings = fily_disk::judge(&drive, &history);
+        let findings = pro_file_disk::judge(&drive, &history);
         let volumes: Vec<Value> = drive
             .volumes
             .iter()
             .map(|v| {
                 let mut value = json!(v);
-                value["lock"] = json!(fily_disk::lock(&drive, v, &history));
+                value["lock"] = json!(pro_file_disk::lock(&drive, v, &history));
                 value["mounted"] = json!(!v.mounts.is_empty());
                 value["rescued"] = json!(history.rescued.get(&v.uuid));
                 value
@@ -116,9 +116,9 @@ impl App {
         answer(json!({
             "drive": about,
             "findings": findings,
-            "verdict": fily_disk::verdict(&findings),
+            "verdict": pro_file_disk::verdict(&findings),
             "first": history.readings.first(),
-            "log": fily_disk::log_errors(&drive),
+            "log": pro_file_disk::log_errors(&drive),
             "strays": strays,
         }))
     }
@@ -127,21 +127,21 @@ impl App {
     pub(crate) fn health_check(&self, device: &str) -> Result<Value> {
         let (_, volume) = find(device)?;
         not_mounted(&volume)?;
-        answer(fily_disk::check(&volume).at(Path::new(device))?)
+        answer(pro_file_disk::check(&volume).at(Path::new(device))?)
     }
 
     pub(crate) fn health_repair(&self, input: &Repair) -> Result<Value> {
         let path = Path::new(&input.device);
         let (drive, volume) = find(&input.device)?;
         let history = History::load(&memory(), &drive.id);
-        if let Some(lock) = fily_disk::lock(&drive, &volume, &history) {
+        if let Some(lock) = pro_file_disk::lock(&drive, &volume, &history) {
             return Err(Failure::new(Code::Denied, path, format!("{lock:?}")));
         }
         not_mounted(&volume)?;
         if volume.repair.as_ref() != Some(&input.command) {
             return Err(Failure::new(Code::BadRequest, path, "another command"));
         }
-        answer(fily_disk::repair(&volume).at(path)?)
+        answer(pro_file_disk::repair(&volume).at(path)?)
     }
 
     /// Reads the surface of the drive. Results come as `scan` events.
@@ -149,7 +149,7 @@ impl App {
         let path = Path::new(&input.device);
         let (drive, _) = find(&input.device)?;
         // May wait for the password, so before the job starts.
-        let mut source = fily_disk::open_raw(&drive).at(path)?;
+        let mut source = pro_file_disk::open_raw(&drive).at(path)?;
         let (id, control) = self.new_job();
         let app = self.clone();
         std::thread::spawn(move || {
@@ -165,7 +165,7 @@ impl App {
                 app.send(event);
             };
             let go_on = || control.check();
-            let result = fily_disk::scan(&mut *source, input.quick, &go_on, &mut |scan| {
+            let result = pro_file_disk::scan(&mut *source, input.quick, &go_on, &mut |scan| {
                 tell("running", scan, Value::Null);
             });
             match result {
@@ -187,7 +187,7 @@ impl App {
     /// Saves what can still be read into a new folder on another disk.
     pub(crate) fn health_rescue(&self, input: &Save) -> Result<Value> {
         let to = path_of(&input.to)?;
-        let drives = fily_disk::drives().at(&to)?;
+        let drives = pro_file_disk::drives().at(&to)?;
         let (drive, volume) = find(&input.device)?;
         if home_of(&drives, &to).is_none_or(|d| d.id == drive.id) {
             let why = "the destination must be on another disk";
@@ -234,7 +234,7 @@ impl App {
                 })
             };
             let go_on = || control.check();
-            let result = fily_disk::rescue(&from, &to, &go_on, &mut |r| {
+            let result = pro_file_disk::rescue(&from, &to, &go_on, &mut |r| {
                 if told.is_none_or(|t| t.elapsed() > Duration::from_millis(120)) {
                     told = Some(Instant::now());
                     send(json!({ "state": "running", "progress": progress(r) }));
@@ -246,7 +246,7 @@ impl App {
                     let mut history = History::load(&memory, &drive_id);
                     history.rescued.insert(uuid, now());
                     let _ = history.save(&memory, &drive_id);
-                    let _ = fs::write(to.join("fily-rescue.txt"), report(&done));
+                    let _ = fs::write(to.join("pro-file-rescue.txt"), report(&done));
                     send(json!({
                         "state": "done", "problems": [], "created": [token_of(&to)],
                         "rescued": {
@@ -310,7 +310,7 @@ fn strays() -> Vec<Value> {
         .filter_map(|l| l.split(' ').nth(1))
         .map(|m| unescape(m).into())
         .collect();
-    fily_disk::strays(&parents, &mounts)
+    pro_file_disk::strays(&parents, &mounts)
         .iter()
         .map(|p| json!({ "name": p.to_string_lossy(), "path": token_of(p) }))
         .collect()
@@ -330,7 +330,7 @@ fn unescape(text: &str) -> String {
 }
 
 fn owners(drive: &Drive, bad: &[Range], control: &Control) -> Value {
-    let (mut files, mut unknown) = (Vec::new(), false);
+    let (mut files, mut unknown) = (Vec::<String>::new(), false);
     for volume in &drive.volumes {
         let places = inside(volume, bad);
         if places.is_empty() {
@@ -338,7 +338,7 @@ fn owners(drive: &Drive, bad: &[Range], control: &Control) -> Value {
         }
         #[cfg(target_os = "linux")]
         if let Some(mount) = volume.mounts.first()
-            && let Ok(found) = fily_disk::files_at(mount, &places, &|| control.check())
+            && let Ok(found) = pro_file_disk::files_at(mount, &places, &|| control.check())
         {
             files.extend(found.iter().map(|p| p.to_string_lossy().into_owned()));
             continue;
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(end["rescued"]["files"], 1, "{end}");
         let saved = to.join("BackUp - rescued");
         assert_eq!(fs::read_to_string(saved.join("عکس.jpg")).unwrap(), "data");
-        let text = fs::read_to_string(saved.join("fily-rescue.txt")).unwrap();
+        let text = fs::read_to_string(saved.join("pro-file-rescue.txt")).unwrap();
         assert!(text.starts_with("1 of 1 files"));
         assert!(History::load(&memory, "d1").rescued.contains_key("u1"));
     }

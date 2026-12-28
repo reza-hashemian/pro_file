@@ -1,7 +1,7 @@
 //! Serves the window's interface to an ordinary browser, for automated tests.
 //! Usage: bridge <ui folder> <folder to show>. Not part of the product.
 
-use fily_files::App;
+use pro_file_files::App;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ type Listeners = Arc<Mutex<Vec<mpsc::Sender<String>>>>;
 
 const BRIDGE: &str = r#"
 const key = 'KEY';
-window.__FILY_BRIDGE__ = {
+window.__PRO_FILE_BRIDGE__ = {
   async call(name, input) {
     const reply = await fetch(`/call/${name}`, { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify(input) });
     const value = await reply.json();
@@ -40,7 +40,7 @@ fn main() {
 
     let listeners = Listeners::default();
     let to = listeners.clone();
-    let cache = std::env::temp_dir().join(format!("fily-bridge-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("pro-file-bridge-{}", std::process::id()));
     let app = App::new(cache, move |event| {
         to.lock()
             .unwrap()

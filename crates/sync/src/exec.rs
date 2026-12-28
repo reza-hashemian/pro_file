@@ -1,4 +1,4 @@
-use fily_rules::{GoneFromSource, Replaced, Rules};
+use pro_file_rules::{GoneFromSource, Replaced, Rules};
 use serde::Serialize;
 use std::fs;
 use std::io::{self, ErrorKind};

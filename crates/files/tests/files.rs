@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use fily_files::*;
+use pro_file_files::*;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs;
@@ -19,7 +19,7 @@ static TRASH: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
 });
 
 fn base() -> PathBuf {
-    std::env::var_os("FILY_TEST_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
+    std::env::var_os("PRO_FILE_TEST_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 struct Lab {
@@ -32,7 +32,7 @@ impl Lab {
     fn new() -> Self {
         LazyLock::force(&TRASH);
         let dir = tempfile::Builder::new()
-            .prefix("fily [02] پوشه ")
+            .prefix("pro-file [02] پوشه ")
             .tempdir_in(base())
             .unwrap();
         let (send, events) = mpsc::channel();

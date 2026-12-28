@@ -1,15 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Fily",
+  "productName": "Pro File",
   "version": "0.1.0",
-  "identifier": "app.fily.desktop",
+  "identifier": "app.pro-file.desktop",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
-        "title": "Fily",
+        "title": "Pro File",
         "width": 1120,
         "height": 700,
         "minWidth": 620,

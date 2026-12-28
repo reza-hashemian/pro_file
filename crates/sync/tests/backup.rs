@@ -1,8 +1,8 @@
-//! Whole backups on real folders. Set `FILY_TEST_DIR` to run them on another disk.
+//! Whole backups on real folders. Set `PRO_FILE_TEST_DIR` to run them on another disk.
 #![cfg(unix)]
 
-use fily_rules::{Config, Rules};
-use fily_sync::*;
+use pro_file_rules::{Config, Rules};
+use pro_file_sync::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -18,9 +18,10 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
-        let base = std::env::var_os("FILY_TEST_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let base =
+            std::env::var_os("PRO_FILE_TEST_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
         let dir = tempfile::Builder::new()
-            .prefix("fily-test [02] ")
+            .prefix("pro-file-test [02] ")
             .tempdir_in(base)
             .unwrap();
         let (source, dest) = (dir.path().join("[02]-کار"), dir.path().join("backup"));

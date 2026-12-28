@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-fn fily(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fily"))
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pro-file-cli"))
         .args(args)
         .output()
         .unwrap()
@@ -30,7 +30,7 @@ fn partial_files(dir: &Path, source: &Path) -> Vec<String> {
 
 #[test]
 fn killing_a_sync_leaves_no_partial_file() {
-    let base = std::env::var_os("FILY_TEST_DIR").map_or_else(std::env::temp_dir, Into::into);
+    let base = std::env::var_os("PRO_FILE_TEST_DIR").map_or_else(std::env::temp_dir, Into::into);
     let dir = tempfile::tempdir_in(base).unwrap();
     let (source, dest) = (dir.path().join("source"), dir.path().join("dest"));
     fs::create_dir(&source).unwrap();
@@ -46,9 +46,9 @@ fn killing_a_sync_leaves_no_partial_file() {
     );
     fs::write(&rules, text).unwrap();
     let rules = rules.to_str().unwrap();
-    assert!(fily(&["init", rules]).status.success());
+    assert!(cli(&["init", rules]).status.success());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fily"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pro-file-cli"))
         .args(["sync", "--yes", rules])
         .stdout(Stdio::null())
         .spawn()
@@ -66,7 +66,7 @@ fn killing_a_sync_leaves_no_partial_file() {
     );
     assert_eq!(partial_files(&dest, &source), Vec::<String>::new());
 
-    let second = fily(&["sync", "--yes", rules]);
+    let second = cli(&["sync", "--yes", rules]);
     assert!(
         second.status.success(),
         "{}",
@@ -79,6 +79,6 @@ fn killing_a_sync_leaves_no_partial_file() {
             .count(),
         0
     );
-    let third = fily(&["sync", "--yes", rules]);
+    let third = cli(&["sync", "--yes", rules]);
     assert!(String::from_utf8_lossy(&third.stdout).contains("0 files to copy"));
 }

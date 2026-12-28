@@ -1,6 +1,6 @@
 /** The only module that knows how the Rust side is reached. */
 const tauri = window.__TAURI__;
-const bridge = window.__FILY_BRIDGE__; // Only defined by the test bridge.
+const bridge = window.__PRO_FILE_BRIDGE__; // Only defined by the test bridge.
 
 export class Failure extends Error {
   constructor({ code = 'other', path = '', detail = '' } = {}) {
@@ -18,7 +18,7 @@ export async function call(name, input = {}) {
 }
 
 export const onEvent = handler =>
-  bridge ? bridge.listen(handler) : tauri.event.listen('fily', e => handler(e.payload));
+  bridge ? bridge.listen(handler) : tauri.event.listen('pro-file', e => handler(e.payload));
 
 /** `version` changes when the file does, so an old picture is never shown. */
 export function picture(item, edge) {

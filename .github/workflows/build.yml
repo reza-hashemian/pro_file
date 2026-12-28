@@ -60,22 +60,24 @@ jobs:
         run: |
           mkdir -p out
           if [ "$RUNNER_OS" = macOS ]; then
-            cargo build --locked --release -p fily-cli --target aarch64-apple-darwin
-            cargo build --locked --release -p fily-cli --target x86_64-apple-darwin
-            lipo -create -output out/fily target/{aarch64,x86_64}-apple-darwin/release/fily
+            cargo build --locked --release -p pro-file-cli --target aarch64-apple-darwin
+            cargo build --locked --release -p pro-file-cli --target x86_64-apple-darwin
+            lipo -create -output out/pro-file-cli target/{aarch64,x86_64}-apple-darwin/release/pro-file-cli
           else
-            cargo build --locked --release -p fily-cli
-            cp target/release/fily$([ "$RUNNER_OS" = Windows ] && echo .exe) out/
+            cargo build --locked --release -p pro-file-cli
+            cp target/release/pro-file-cli$([ "$RUNNER_OS" = Windows ] && echo .exe) out/
           fi
-          tar -czf "out/fily-cli-$RUNNER_OS.tar.gz" -C out fily$([ "$RUNNER_OS" = Windows ] && echo .exe)
+          tar -czf "out/pro-file-cli-$RUNNER_OS.tar.gz" -C out pro-file-cli$([ "$RUNNER_OS" = Windows ] && echo .exe)
           find target -path '*/release/bundle/*' -type f \
             \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' \) \
             -exec cp {} out/ \;
-          rm -f out/fily out/fily.exe
+          rm -f out/pro-file-cli out/pro-file-cli.exe
+          # GitHub does not like spaces in names.
+          for f in out/*\ *; do [ -e "$f" ] && mv "$f" "${f// /-}"; done
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
-          name: Fily-${{ matrix.name }}
+          name: Pro-File-${{ matrix.name }}
           path: out/
           if-no-files-found: error
 
@@ -91,7 +93,7 @@ jobs:
           path: files
           merge-multiple: true
       # A draft: nobody sees it until it is published by hand.
-      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --generate-notes --title "Fily $GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --generate-notes --title "Pro File $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

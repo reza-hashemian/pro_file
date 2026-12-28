@@ -1,16 +1,16 @@
-# Fily
+# Pro File
 
 فایل‌منیجری با ظاهر مک برای لینوکس، ویندوز و مک. تا الان این‌ها ساخته شده‌اند:
 
-- **پنجرهٔ برنامه** (`fily-app`): مرور فایل‌ها، کپی، انتقال، سطل زباله، پیش‌نمایش و جستجو
+- **پنجرهٔ برنامه** (`pro-file`): مرور فایل‌ها، کپی، انتقال، سطل زباله، پیش‌نمایش و جستجو
 - **سلامت دیسک**: وضعیت سخت‌افزار، اسکن سطح، نجات فایل‌ها و تعمیر (فعلاً فقط لینوکس)
-- **موتور بکاپ** با خط فرمان (`fily`). هنوز به پنجره وصل نیست.
+- **موتور بکاپ** با خط فرمان (`pro-file-cli`). هنوز به پنجره وصل نیست.
 
 ## پنجره
 
 ```sh
-cargo build --release -p fily-app    # target/release/fily-app
-fily-app /path/to/folder             # بدون مسیر، پوشهٔ خانه باز می‌شود
+cargo build --release -p pro-file-app    # target/release/pro-file
+pro-file /path/to/folder             # بدون مسیر، پوشهٔ خانه باز می‌شود
 ```
 
 | کلید | کار |
@@ -28,22 +28,22 @@ fily-app /path/to/folder             # بدون مسیر، پوشهٔ خانه �
 
 محدودیت‌های فعلی:
 
-- کپی و چسباندن بین Fily و فایل‌منیجرهای دیگر کار نمی‌کند.
+- کپی و چسباندن بین Pro File و فایل‌منیجرهای دیگر کار نمی‌کند.
 - فیلم داخل پیش‌نمایش پخش نمی‌شود و با برنامهٔ خودش باز می‌شود.
 - روی مک، برگرداندن از سطل زباله باید از خود سیستم انجام شود.
 
 ## بکاپ
 
 ```sh
-cargo build --release                # target/release/fily
+cargo build --release                # target/release/pro-file-cli
 
-fily sample > rules.toml             # نمونهٔ فایل قوانین؛ source و destination را عوض کن
-fily init rules.toml                 # یک بار، برای آماده کردن پوشهٔ مقصد
-fily plan rules.toml                 # فقط نشان می‌دهد چه می‌شود
-fily sync rules.toml                 # نقشه را نشان می‌دهد، می‌پرسد، بعد اجرا می‌کند
-fily explain rules.toml app/.env     # کدام قانون دربارهٔ این فایل تصمیم می‌گیرد
-fily verify  /path/to/backup         # کل بکاپ را با هش‌ها مقایسه می‌کند
-fily restore /path/to/backup new-dir # پروژه را در پوشه‌ای خالی برمی‌گرداند
+pro-file-cli sample > rules.toml             # نمونهٔ فایل قوانین؛ source و destination را عوض کن
+pro-file-cli init rules.toml                 # یک بار، برای آماده کردن پوشهٔ مقصد
+pro-file-cli plan rules.toml                 # فقط نشان می‌دهد چه می‌شود
+pro-file-cli sync rules.toml                 # نقشه را نشان می‌دهد، می‌پرسد، بعد اجرا می‌کند
+pro-file-cli explain rules.toml app/.env     # کدام قانون دربارهٔ این فایل تصمیم می‌گیرد
+pro-file-cli verify  /path/to/backup         # کل بکاپ را با هش‌ها مقایسه می‌کند
+pro-file-cli restore /path/to/backup new-dir # پروژه را در پوشه‌ای خالی برمی‌گرداند
 ```
 
 کد خروج: `0` کامل، `1` متوقف شد، `2` تمام شد ولی چند فایل نیاز به بررسی دارد.
@@ -52,14 +52,14 @@ fily restore /path/to/backup new-dir # پروژه را در پوشه‌ای خا
 
 ```sh
 cargo test
-FILY_TEST_DIR=/media/disk/tmp cargo test   # همان آزمون‌ها روی یک دیسک دیگر
+PRO_FILE_TEST_DIR=/media/disk/tmp cargo test   # همان آزمون‌ها روی یک دیسک دیگر
 
 # پنجره، با موس و صفحه‌کلید واقعی در Chrome بدون پنجره (به node 22 و ImageMagick نیاز دارد)
-cargo build -p fily-files --example bridge
+cargo build -p pro-file-files --example bridge
 node app/tests/ui.mjs target/debug/examples/bridge /an/empty/folder
 
 # سلامت و تعمیر، روی دیسک‌های مجازی. به میزکار لینوکس با UDisks نیاز دارد
-cargo test -p fily-disk -- --ignored --test-threads=1
+cargo test -p pro-file-disk -- --ignored --test-threads=1
 ```
 
 ## ساخت نصب‌کننده‌ها

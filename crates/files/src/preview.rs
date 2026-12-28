@@ -1,4 +1,4 @@
-use fily_sync::copy;
+use pro_file_sync::copy;
 use serde::Serialize;
 use std::fs;
 use std::io::{BufReader, Cursor, Read, Seek};

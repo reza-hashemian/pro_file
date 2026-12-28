@@ -1,6 +1,6 @@
 //! Prints what is known about the disks of this computer. Only reads.
 
-use fily_disk::{History, drives, judge, log_errors};
+use pro_file_disk::{History, drives, judge, log_errors};
 
 fn main() {
     for drive in drives().unwrap() {

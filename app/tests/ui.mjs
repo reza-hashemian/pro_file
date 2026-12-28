@@ -29,10 +29,10 @@ write('.hidden-file');
 write('Documents/a.txt', 'new a');
 write('Documents/b.txt', 'b');
 write('inbox/a.txt', 'old a');
-write('پروژه‌ها/fily/src/lib.rs', '// lib');
-write('پروژه‌ها/fily/Cargo.toml', '[package]');
-write('پروژه‌ها/fily/package.json', '{}');
-write('پروژه‌ها/fily/node_modules/lib.rs', 'skip me');
+write('پروژه‌ها/pro-file/src/lib.rs', '// lib');
+write('پروژه‌ها/pro-file/Cargo.toml', '[package]');
+write('پروژه‌ها/pro-file/package.json', '{}');
+write('پروژه‌ها/pro-file/node_modules/lib.rs', 'skip me');
 for (let i = 1; i <= 50000; i++) fs.closeSync(fs.openSync((i === 1 && fs.mkdirSync(at('many')), at('many', `فایل ${i}.txt`)), 'w'));
 for (let i = 1; i <= 4; i++) execFileSync('convert', ['-size', '900x600', `gradient:hsl(${i * 80},70%,60%)-hsl(${i * 80 + 60},80%,30%)`, at('Pictures', `عکس ${i}.png`)]);
 execFileSync('convert', ['-size', '600x900', 'plasma:tomato-steelblue', at('photo.jpg')]);
@@ -196,15 +196,15 @@ await check('rubber band', async () => {
 await check('double click, back, forward, up', async () => {
   await click(cell('پروژه‌ها'), { count: 2 });
   await inFolder('پروژه‌ها');
-  await click(cell('fily'), { count: 2 });
-  await inFolder('fily');
+  await click(cell('pro-file'), { count: 2 });
+  await inFolder('pro-file');
   await click(`document.querySelector('[data-icon=back]')`);
   await inFolder('پروژه‌ها');
   await click(`document.querySelector('[data-icon=forward]')`);
-  await inFolder('fily');
+  await inFolder('pro-file');
   await click(`document.querySelector('[data-icon=up]')`);
   await inFolder('پروژه‌ها');
-  await until(async () => Q(await chosen()) === Q(['fily']), 'the folder we came from is selected');
+  await until(async () => Q(await chosen()) === Q(['pro-file']), 'the folder we came from is selected');
   await goHome();
 });
 await check('arrow keys follow the reading direction; typing jumps', async () => {
@@ -393,8 +393,8 @@ await check('column view', async () => {
   await until(`document.querySelectorAll('.columns .pane').length === 2`, 'two columns');
   await click(cell('پروژه‌ها'));
   await inFolder('پروژه‌ها');
-  await click(cell('fily'));
-  await inFolder('fily');
+  await click(cell('pro-file'));
+  await inFolder('pro-file');
   await until(`document.querySelectorAll('.columns .pane').length === 4`, 'four columns');
   await shot('12-columns');
   await key('ArrowRight');
@@ -514,7 +514,7 @@ await check('disk page: the real one opens and only reads', async () => {
   await quiet();
 });
 await check('disk page: findings, locked repair, rescue', async () => {
-  await js(`(() => { const b = window.__FILY_BRIDGE__; const real = window.realCall = b.call; window.asked = []; window.answers = { health: ${Q(SICK)}, health_check: false, health_repair: true, health_scan: 77, health_rescue: 78, unmount: null, mount: null, job: null };
+  await js(`(() => { const b = window.__PRO_FILE_BRIDGE__; const real = window.realCall = b.call; window.asked = []; window.answers = { health: ${Q(SICK)}, health_check: false, health_repair: true, health_scan: 77, health_rescue: 78, unmount: null, mount: null, job: null };
     b.call = async (name, input) => { if (!(name in window.answers)) return real(name, input); if (name !== 'health') window.asked.push([name, input.device ?? '', input.command ?? input.action ?? input.to ?? '']); return structuredClone(window.answers[name]); }; })()`);
   await openSick();
   await until(labelled('.findings b', '۸ سکتور قابل اصلاح نیست') + ' != null');
@@ -567,7 +567,7 @@ await check('disk page: scan map, pause, result', async () => {
   same(await asked(), ['health_scan /dev/fake1 ', 'job  pause', 'job  resume']);
   await key('Escape');
   await quiet();
-  await js('window.__FILY_BRIDGE__.call = window.realCall');
+  await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
 });
 await check('English, dark', async () => {
   const pick = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); await quiet(); };

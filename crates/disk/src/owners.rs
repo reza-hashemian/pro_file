@@ -54,7 +54,7 @@ pub fn files_at(mount: &Path, places: &[Range], go_on: GoOn) -> io::Result<Vec<P
                 queue.push(path);
             } else if meta.is_file()
                 && meta.len() > 0
-                && let Ok(file) = fily_sync::copy::open_regular(&path)
+                && let Ok(file) = pro_file_sync::copy::open_regular(&path)
                 && touches(&file, places)?
             {
                 found.push(path);

@@ -1,4 +1,4 @@
-use fily_sync::{copy, names};
+use pro_file_sync::{copy, names};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -1,9 +1,9 @@
 //! Real file systems on virtual disks: image files that UDisks attaches as
 //! loop devices. No real disk is touched and no password is needed. Run with
-//! `cargo test -p fily-disk -- --ignored`: it needs a desktop session.
+//! `cargo test -p pro-file-disk -- --ignored`: it needs a desktop session.
 #![cfg(target_os = "linux")]
 
-use fily_disk::{Range, Volume, check, files_at, repair};
+use pro_file_disk::{Range, Volume, check, files_at, repair};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -245,10 +245,10 @@ fn owners_on(disk: &Virtual) {
         bytes[..marker.len()].copy_from_slice(marker);
         bytes
     };
-    let marker = b"FILY-VICTIM-0001";
-    fs::write(at.join("other.bin"), block(b"FILY-NEIGHBOUR-1")).unwrap();
+    let marker = b"PROFILE-VICTIM-0001";
+    fs::write(at.join("other.bin"), block(b"PROFILE-NEIGHBOUR-1")).unwrap();
     fs::write(at.join("پوشه/victim.bin"), block(marker)).unwrap();
-    fs::write(at.join("more.bin"), block(b"FILY-NEIGHBOUR-2")).unwrap();
+    fs::write(at.join("more.bin"), block(b"PROFILE-NEIGHBOUR-2")).unwrap();
     disk.unmount();
     run("sync", &[]);
     // The image is searched for the bytes, independent of what is tested.

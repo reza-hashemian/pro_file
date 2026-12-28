@@ -1,13 +1,13 @@
 [package]
-name = "fily-files"
+name = "pro-file-files"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-fily-sync.workspace = true
-fily-disk.workspace = true
-fily-rules.workspace = true
+pro-file-sync.workspace = true
+pro-file-disk.workspace = true
+pro-file-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3 = { version = "1", features = ["pure"] }

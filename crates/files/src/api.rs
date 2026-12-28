@@ -289,11 +289,11 @@ impl App {
         let created = meta
             .created()
             .ok()
-            .map(|t| fily_sync::time::to_ns(t) / 1_000_000);
+            .map(|t| pro_file_sync::time::to_ns(t) / 1_000_000);
         answer(json!({
             "item": item,
             "folder": path.parent().map(|p| p.to_string_lossy()),
-            "mode": fily_sync::copy::mode(&meta).map(|m| format!("{m:03o}")),
+            "mode": pro_file_sync::copy::mode(&meta).map(|m| format!("{m:03o}")),
             "created": created,
             "portable": ops::is_portable(&name),
         }))
