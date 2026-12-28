@@ -283,7 +283,6 @@ mod system {
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::sync::mpsc::Sender;
-    use tauri::WebviewWindow;
 
     /// These systems have no common mark for "cut", so it is remembered here.
     static CUT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -310,5 +309,5 @@ mod system {
         let _ = done.send(Files { paths, cut });
     }
 
-    pub use super::begin as drag;
+    pub(super) use super::begin as drag;
 }
