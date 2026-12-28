@@ -3,7 +3,10 @@ import { el } from './dom.js';
 import { call } from './backend.js';
 import { glyph } from './icons.js';
 import { t, size, date, errorText } from './i18n.js';
-import { ask, closeLayer, openBox, showError, toast } from './dialogs.js';
+import { ask, showError, toast } from './dialogs.js';
+import { openPage, reveal } from './panel.js';
+import { nameOf as diskName } from './sidebar.js';
+import { baseName, isInside } from './paths.js';
 
 let page = null; // { body, view, … } while the page is open.
 let actions = { go() {}, disks: () => [], home: () => '/' };
@@ -18,7 +21,7 @@ const button = (label, onclick, style = '', off = false) => el(`button.btn${styl
 function open(view) {
   const body = el('div.health.backup');
   const mine = page = { body, view };
-  openBox(t('backup'), body, () => {
+  mine.shown = openPage('backup', t('backup'), body, () => {
     if (page === mine) page = null;
     // The plan holds the destination, so nobody else could use it.
     if (mine.job) call('job', { id: mine.job, action: 'cancel' }).catch(() => {});
@@ -40,11 +43,12 @@ function problem(failure) {
 /** When the disk of a backup is connected: offers its plan, starts nothing. */
 export async function disksArrived(paths) {
   const all = await call('backup_list').catch(() => []);
-  const one = all.find(b => b.ready && !b.problem && paths.some(p => b.to === p || b.to.startsWith(`${p}/`)));
+  const one = all.find(b => b.ready && !b.problem && paths.some(p => isInside(b.to, p)));
   if (one) toast(t('b-arrived', { name: one.name }), { label: t('b-plan'), stay: 30000, run: () => plan(one.id, one.name) });
 }
 
 export async function openBackups() {
+  if (page) return reveal(page.shown);
   const mine = open('list');
   if (draft) return edit(draft.id, draft.text);
   await showList(mine);
@@ -93,7 +97,6 @@ function row(backup) {
 }
 
 async function run(name, input) {
-  closeLayer();
   try {
     await call(name, input);
   } catch (error) {
@@ -106,12 +109,13 @@ async function forget({ id, name }) {
     title: t('b-forget-title', { name }), text: t('b-forget-text'),
     buttons: [{ label: t('cancel'), value: false }, { label: t('b-forget'), value: true, style: 'main' }],
   });
-  if (sure) await call('backup_remove', { id }).catch(showError);
-  openBackups();
+  if (!sure) return;
+  await call('backup_remove', { id }).catch(showError);
+  showList();
 }
 
 async function restore({ id, name }) {
-  const places = [{ label: t('home'), path: actions.home() }, ...actions.disks().filter(d => d.path && !d.system).map(d => ({ label: d.name, path: d.path }))];
+  const places = [{ label: t('home'), path: actions.home() }, ...actions.disks().filter(d => d.path && !d.system).map(d => ({ label: diskName(d), path: d.path }))];
   const to = await ask({
     title: t('b-restore-title', { name }), text: t('b-restore-text'),
     buttons: [{ label: t('cancel'), value: null }, ...places.map(p => ({ label: p.label, value: p.path }))],
@@ -134,13 +138,14 @@ const secret = (label, fresh) => {
 
 /** Asks for the password of a restore until it fits or the person gives up. */
 function unlock(input, name) {
-  open('unlock');
+  if (page) page.view = 'unlock';
+  else open('unlock');
   const password = secret('b-password');
   const note = el('div');
   const go = async () => {
     try {
       await call('backup_restore', { ...input, password: password.input.value });
-      closeLayer();
+      showList();
     } catch (error) {
       note.replaceChildren(problem(error));
       password.input.select();
@@ -148,7 +153,7 @@ function unlock(input, name) {
   };
   password.input.addEventListener('keydown', e => e.key === 'Enter' && go());
   fill(el('h4', {}, name), el('p', {}, t('b-unlock-text')), password.row, note,
-    el('div.acts', {}, button('cancel', closeLayer), button('b-restore', go, '.main')));
+    el('div.acts', {}, button('cancel', () => showList()), button('b-restore', go, '.main')));
   password.input.focus();
 }
 
@@ -163,6 +168,7 @@ function encryption({ id, name, encrypt }) {
   const save = async () => {
     const password = first.input.value;
     if (!has && password !== again.input.value) return note.replaceChildren(el('div.problem', {}, el('b', {}, t('b-password-differs'))));
+    note.replaceChildren(el('i.spin'));
     try {
       await call('backup_encrypt', { id, patterns: files.value.split(/\s+/).filter(Boolean), password });
       plan(id, name);
@@ -178,8 +184,6 @@ function encryption({ id, name, encrypt }) {
 
 /* ---------- a new one ---------- */
 
-const lastPart = text => text.split('/').filter(Boolean).pop() ?? '';
-
 export function newBackup(source) {
   open('new');
   form(source);
@@ -194,12 +198,12 @@ function form(source = '') {
   const other = actions.disks().find(d => d.path && !d.system);
   const place = name => (other ? `${other.path}/Backup/${name}` : '');
   const from = field('b-source', source, 'ltr');
-  const name = field('b-name', lastPart(source), 'auto');
-  const to = field('b-dest', source ? place(lastPart(source)) : '', 'ltr');
+  const name = field('b-name', baseName(source), 'auto');
+  const to = field('b-dest', source ? place(baseName(source)) : '', 'ltr');
   // Fills in the rest until the person types there.
   for (const f of [name, to]) f.input.addEventListener('input', () => { f.typed = true; });
   from.input.addEventListener('input', () => {
-    const last = lastPart(from.input.value);
+    const last = baseName(from.input.value);
     if (!name.typed) name.input.value = last;
     if (!to.typed) to.input.value = last && place(last);
   });
@@ -285,7 +289,7 @@ function edit(id, text) {
 function why({ rule, kind, pattern, file, number }) {
   // Keeps the dot of `.env` on its own side in a Persian sentence.
   const ltr = text => `\u2066${text ?? ''}\u2069`;
-  return t(`w-${rule}`, { kind: ltr(kind), pattern: ltr(pattern), number, file: ltr(lastPart((file ?? '').replaceAll('\\', '/'))) });
+  return t(`w-${rule}`, { kind: ltr(kind), pattern: ltr(pattern), number, file: ltr(baseName((file ?? '').replaceAll('\\', '/'))) });
 }
 
 const DECISIONS = { include: 'good', exclude: 'bad', ask: 'watch' };
@@ -300,10 +304,11 @@ function verdict(result) {
 /* ---------- a plan ---------- */
 
 async function plan(id, name, options = {}) {
-  if (!page) open('plan');
+  if (page) reveal(page.shown);
+  else open('plan');
   const mine = page;
   Object.assign(mine, { view: 'plan', id, name, job: null, wait: el('p') });
-  fill(el('div.wait', {}, el('b', {}, t('b-planning')), mine.wait), el('div.acts', {}, button('cancel', closeLayer)));
+  fill(el('div.wait', {}, el('b', {}, t('b-planning')), mine.wait), el('div.acts', {}, button('cancel', () => leavePlan(mine))));
   try {
     const job = await call('backup_plan', { id, ...options });
     // A small plan can be ready before this answer is.
@@ -312,6 +317,13 @@ async function plan(id, name, options = {}) {
   } catch (error) {
     if (page === mine) fill(problem(error), el('div.acts', {}, button('back', () => showList(mine))));
   }
+}
+
+function leavePlan(mine) {
+  if (mine.job) call('job', { id: mine.job, action: 'cancel' }).catch(() => {});
+  else call('backup_drop').catch(() => {});
+  mine.job = null;
+  showList(mine);
 }
 
 export function backupProgress({ label, progress }) {
@@ -333,13 +345,13 @@ function showPlan(result, job) {
   const start = async () => {
     // Said first: a small backup can end before the answer to `backup_run` is here.
     page.view = 'started';
-    closeLayer();
     toast(t('b-started'));
     try {
       await call('backup_run', { plan: job });
     } catch (error) {
       showError(error);
     }
+    showList();
   };
   const { questions } = result;
   const { picked, nodes } = choices(questions.map(p => ({ key: p, on: true, node: el('div', {}, path(p)) })), () => {});

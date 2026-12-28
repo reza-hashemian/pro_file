@@ -37,8 +37,10 @@ pub fn places() -> Vec<Place> {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Disk {
     pub name: String,
-    /// What `mount` and `unmount` need. `None` where the system handles it.
+    /// What `mount`, `unmount` and the health page need. `None` where there is none.
     pub device: Option<String>,
+    /// It can be mounted and ejected from here.
+    pub eject: bool,
     pub path: Option<String>,
     pub fs: String,
     pub total: u64,
@@ -115,6 +117,7 @@ fn parse_lsblk(json: &[u8]) -> Vec<(Disk, Option<PathBuf>)> {
         let disk = Disk {
             name,
             device: Some(device),
+            eject: !system,
             path: None,
             fs,
             total: node["size"].as_u64().unwrap_or(0),
@@ -141,19 +144,28 @@ pub fn disks() -> Vec<Disk> {
         .map(|d| {
             let at = d.mount_point();
             let label = d.name().to_string_lossy().into_owned();
-            let name = match (cfg!(windows), label.is_empty()) {
-                (true, false) => format!("{label} ({})", at.display()),
-                (_, true) => at.display().to_string(),
-                _ => label,
+            // On Windows the window adds the letter, and a word for disks without a name.
+            let name = if label.is_empty() && !cfg!(windows) {
+                at.display().to_string()
+            } else {
+                label
+            };
+            // `D:` is also the name the health page knows it by.
+            let letter = at.to_string_lossy().trim_end_matches('\\').to_owned();
+            let system = if cfg!(windows) {
+                std::env::var("SystemDrive").is_ok_and(|s| s.eq_ignore_ascii_case(&letter))
+            } else {
+                at == Path::new("/")
             };
             let disk = Disk {
                 name,
-                device: None,
+                device: cfg!(windows).then_some(letter),
+                eject: false,
                 path: None,
                 fs: d.file_system().to_string_lossy().into_owned(),
                 total: 0,
                 free: 0,
-                system: !d.is_removable(),
+                system,
                 network: false,
             };
             with_space(disk, Some(at))

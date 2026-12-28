@@ -270,7 +270,7 @@ fn twins(walk: &mut Walk, root: &Path) -> Vec<(u64, Vec<PathBuf>)> {
 
 /// Git runs programs named in a repository's own settings. A folder from a
 /// stranger must not get that chance only because someone opened it.
-fn harmless(git: &Path) -> bool {
+pub(crate) fn harmless(git: &Path) -> bool {
     let Ok(text) = fs::read_to_string(git.join("config")) else {
         return false;
     };
@@ -295,6 +295,12 @@ fn harmless(git: &Path) -> bool {
             };
             section = head.split([' ', '.']).next().unwrap_or("").to_lowercase();
             if !known.contains(&section.as_str()) {
+                return false;
+            }
+        } else if section == "remote" {
+            // Programs that run at this end when the server is a folder here.
+            let key = line.split('=').next().unwrap_or("").trim().to_lowercase();
+            if ["uploadpack", "receivepack", "vcs"].contains(&key.as_str()) {
                 return false;
             }
         } else if section == "core" && !line.is_empty() && !line.starts_with(['#', ';']) {
@@ -415,13 +421,14 @@ impl App {
             _ => {}
         }
         let ask: Ask = args(input)?;
-        let look = self.look();
-        look.store(ask.id, Ordering::SeqCst);
+        let looks = self.looks();
         if name == "look_stop" {
+            looks.lock().unwrap().remove(&ask.id);
             return Ok(Value::Null);
         }
         let root = path_of(&ask.path)?;
-        let go_on = || look.load(Ordering::SeqCst) == ask.id;
+        looks.lock().unwrap().insert(ask.id);
+        let go_on = || looks.lock().unwrap().contains(&ask.id);
         let tell = |files: u64, bytes: u64| {
             self.send(json!({ "type": "look", "id": ask.id, "files": files, "bytes": bytes }));
         };
@@ -467,7 +474,7 @@ impl App {
         result["bytes"] = walk.bytes.into();
         result["files"] = walk.files.into();
         result["closed"] = walk.closed.into();
-        result["complete"] = go_on().into();
+        result["complete"] = looks.lock().unwrap().remove(&ask.id).into();
         Ok(result)
     }
 
@@ -547,6 +554,7 @@ mod tests {
             "[include]\n\tpath = evil\n",
             "[core]\n\tHooksPath = evil\n",
             "[extensions]\n\tworktreeConfig = true\n",
+            "[remote \"x\"]\n\tuploadpack = ./evil\n",
         ] {
             assert!(!check(&format!("{plain}{evil}")), "{evil}");
         }

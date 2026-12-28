@@ -149,8 +149,9 @@ pub fn scan(
 fn gone(e: &io::Error) -> bool {
     #[cfg(unix)]
     return matches!(e.raw_os_error(), Some(libc::ENODEV | libc::ENXIO));
+    // ERROR_NO_SUCH_DEVICE and ERROR_DEVICE_NOT_CONNECTED.
     #[cfg(not(unix))]
-    return e.kind() == io::ErrorKind::NotFound;
+    return e.kind() == io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(433 | 1167));
 }
 
 /// Finds the exact bad blocks of a chunk that could not be read as a whole.

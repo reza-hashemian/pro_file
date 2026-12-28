@@ -1,6 +1,8 @@
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod share;
+
 use pro_file_files::App;
 use serde_json::Value;
 use tauri::async_runtime::spawn_blocking;
@@ -29,6 +31,11 @@ fn picture(app: &App, address: &str) -> http::Response<Vec<u8>> {
 }
 
 fn main() {
+    // A second copy with more rights, that only reads a disk for a scan.
+    #[cfg(windows)]
+    if pro_file_files::disk_helper(std::env::args().skip(1)) {
+        return;
+    }
     let first = std::env::args_os()
         .nth(1)
         .and_then(|arg| std::path::absolute(arg).ok())
@@ -52,7 +59,12 @@ fn main() {
                 .map_or_else(String::new, |p| p.as_str().to_owned());
             spawn_blocking(move || responder.respond(picture(&app, &address)));
         })
-        .invoke_handler(tauri::generate_handler![call])
+        .invoke_handler(tauri::generate_handler![
+            call,
+            share::clipboard_read,
+            share::clipboard_write,
+            share::drag_out
+        ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

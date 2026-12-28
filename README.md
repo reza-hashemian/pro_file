@@ -42,10 +42,23 @@ Copying a folder full of projects is slow and wasteful: gigabytes of `node_modul
 - Icons, list and columns, with a quick preview on the space bar
 - Two folders side by side with `F3`; copy across with `F6`
 - Colour tags that stay on a file when it is renamed or moved
+- Copy, paste and drag files to and from other programs, such as chats, browsers and editors
 - Undo for copying, moving, renaming and the trash
-- Marks on Git projects with changes that are not committed or not pushed
+- Backup, Git and the other tools open beside the files and keep their results while you browse
 - SMB and SFTP servers in the sidebar
 - Light and dark, English and Persian, with full right-to-left layout
+
+## Git beside your files
+
+<img src="docs/en/git.webp" width="860" alt="The history of a project with its branches drawn as lines, and commits that are not pushed marked">
+
+- Projects and files show what is changed and what is not pushed yet
+- Read the changes, pick files, commit, push and pull
+- The history as a graph, with every commit's files
+- Create, switch, merge and delete branches
+- A change you discard is set aside and can be brought back
+
+It runs the Git on your computer, with your own settings and keys. If a project's settings name programs that Git would run, it asks before it touches them.
 
 ## See what fills the disk
 
@@ -57,7 +70,7 @@ The map shows where the space went. Two more tools help to get it back: one find
 
 <img src="docs/en/health.webp" width="860" alt="The health page of a disk with findings in plain words">
 
-Hardware warnings in plain words, a surface scan, rescue of files from a failing disk, and repair. The exact command is always shown before a repair, and repair stays locked while a failing disk still holds files that should be rescued first. *Linux only for now.*
+Hardware warnings in plain words, a surface scan, rescue of files from a failing disk, and repair. The exact command is always shown before a repair, and repair stays locked while a failing disk still holds files that should be rescued first. *Linux and Windows for now; the Windows part is new.*
 
 ## Everything from the keyboard
 
@@ -98,12 +111,15 @@ The app is not signed, so Windows and macOS warn the first time. On Windows choo
 | Backups | yes | yes | yes |
 | SMB servers | yes, with GVfs | yes | opens in Finder |
 | SFTP servers | yes, with GVfs | not yet | not yet |
-| Disk health and repair | yes | not yet | not yet |
+| Disk health and repair | yes | yes, new | not yet |
+| Git page | yes, needs Git | yes, needs Git | yes, needs Git |
 
 > [!NOTE]
 > This is an early version, tested mostly on Linux. Try it on files you have a copy of.
 
-Known limits: files cannot be copied and pasted between Pro File and other file managers, videos open in their own app rather than in the preview, and on macOS things are put back from the trash in Finder.
+The app goes online only when you ask it to: for servers, Git, and *Check for updates* on the page *About Pro File*, which can also check once a day.
+
+Known limits: on Windows and macOS, files that were cut arrive in other programs as a copy, videos open in their own app rather than in the preview, and on macOS things are put back from the trash in Finder.
 
 ## Backups in the terminal
 

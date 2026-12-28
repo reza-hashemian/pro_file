@@ -3,6 +3,7 @@ import { t, size, duration } from './i18n.js';
 import { call } from './backend.js';
 import { glyph } from './icons.js';
 import { showError } from './dialogs.js';
+import { isInside } from './paths.js';
 
 export const TRASH = 'trash:';
 export const TAG = 'tag:';
@@ -31,21 +32,29 @@ export async function refreshDisks() {
   }
 }
 
+/** Windows disks have a letter, and often nothing else. */
+export const nameOf = disk => (disk.path === '/' ? t('root')
+  : /^[a-z]:$/i.test(disk.device ?? '') ? `${disk.name || t(disk.system ? 'root' : 'localDisk')} (\u2066${disk.device}\u2069)` : disk.name);
+
 export const diskOf = path => disks
-  .filter(d => d.path && (path === d.path || path.startsWith(d.path === '/' ? '/' : `${d.path}/`)))
+  .filter(d => d.path && isInside(path, d.path))
   .sort((a, b) => b.path.length - a.path.length)[0];
 
 /** `go(path, newTab)` opens a place. `current` is the path being shown.
  * `health(device)` opens the disk page, `more(event, disk, eject)` its menu. */
 export function drawSidebar(current, { go, redraw, health, more, connect }) {
-  const place = (icon, label, path, extra, cls = '') => el('div.place' + cls + (path === current ? '.on' : ''), {
-    role: 'button', tabIndex: 0, title: label,
+  const known = current === TRASH || current.startsWith(TAG) || places.some(p => p.path === current);
+  // Deep inside a disk, that disk stays marked.
+  const at = known ? current : diskOf(current)?.path ?? current;
+  const place = (icon, label, path, extra, cls = '') => el('div.place' + cls + (path === at ? '.on' : ''), {
+    'aria-current': path === at ? 'true' : null,
+    role: 'button', tabIndex: 0, title: label.textContent ?? label,
     'data-drop': path !== TRASH ? path : null,
     'data-trash': path === TRASH,
     onclick: e => go(path, e.ctrlKey || e.metaKey),
     onauxclick: e => e.button === 1 && go(path, true),
     onkeydown: e => e.key === 'Enter' && go(path),
-  }, glyph(icon), el('span', {}, label), extra);
+  }, glyph(icon), label instanceof Node ? label : el('span', {}, label), extra);
 
   const nodes = [el('h2', {}, t('places'))];
   for (const { kind, path } of places) nodes.push(place(kind, t(kind), path));
@@ -55,7 +64,7 @@ export function drawSidebar(current, { go, redraw, health, more, connect }) {
   }))));
   nodes.push(el('h2', {}, t('disks'), el('button', { title: t('connect'), 'aria-label': t('connect'), onclick: connect }, glyph('add'))));
   for (const disk of disks) {
-    const label = disk.system && disk.path === '/' ? t('root') : disk.name;
+    const label = nameOf(disk);
     const change = async (action, event) => {
       event?.stopPropagation();
       try {
@@ -83,7 +92,7 @@ export function drawSidebar(current, { go, redraw, health, more, connect }) {
       }, glyph('disk'), el('span', {}, label, el('small', {}, t(waiting ? 'mounting' : 'notMounted'))), waiting && el('i.spin')));
       continue;
     }
-    const canEject = disk.network || (disk.device && !disk.system);
+    const canEject = disk.network || disk.eject;
     const leave = async event => {
       event?.stopPropagation();
       await call('disconnect', { path: disk.path }).catch(showError);
@@ -101,8 +110,9 @@ export function drawSidebar(current, { go, redraw, health, more, connect }) {
     const used = disk.total ? 1 - disk.free / disk.total : 0;
     const fill = el('i');
     fill.style.width = `${Math.round(used * 100)}%`;
-    const node = place(disk.network ? 'server' : 'disk', label, disk.path, [...extra, !disk.network && el('div.use' + (used > 0.9 ? '.full' : ''), {}, fill)], '.disk');
-    if (!disk.network) node.title = `${label}: ${t('free', { size: size(disk.free) })}`;
+    const text = el('span', {}, el('b', {}, label), !disk.network && el('small', {}, t('free', { size: size(disk.free) })));
+    const node = place(disk.network ? 'server' : 'disk', text, disk.path, [...extra, !disk.network && el('div.use' + (used > 0.9 ? '.full' : used > 0.75 ? '.much' : ''), {}, fill)], disk.network ? '' : '.disk');
+    node.title = disk.network ? label : `${label}: ${t('freeOf', { free: size(disk.free), all: size(disk.total) })}`;
     node.addEventListener('contextmenu', e => more(e, disk, canEject ? eject : null));
     nodes.push(node);
   }

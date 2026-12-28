@@ -1,6 +1,7 @@
 import { $, el } from './dom.js';
 import { t, size, date, errorText } from './i18n.js';
 import { call, picture } from './backend.js';
+import { baseName } from './paths.js';
 import { fileIcon, glyph, hasThumb, kindOf } from './icons.js';
 
 const layer = () => $('#layer');
@@ -77,28 +78,33 @@ export function toast(text, action) {
 }
 
 export function showError(failure) {
-  const name = (failure.path ?? '').split('/').filter(Boolean).pop();
+  const name = baseName(failure.path ?? '');
   console.error(failure);
   toast(name ? `${errorText(failure)}: ${name}` : errorText(failure));
 }
 
 export function showProblems(problems) {
-  const lines = problems.map(p => `${p.path.split('/').pop()}: ${errorText(p)}`);
+  const lines = problems.map(p => `${baseName(p.path)}: ${errorText(p)}`);
   return ask({ title: t('problems', { n: problems.length }), list: lines, buttons: [{ label: t('ok'), value: true, style: 'main' }] });
 }
 
-/** `entries`: { label, run, keys?, off? } or null for a line. */
 /** The colours of a file, to turn on and off. */
 const colorRow = ({ colors, on, run }) => el('div.colors', {}, colors.map(color => el(`button.tag.${color}${on.includes(color) ? '.on' : ''}`, {
   role: 'menuitemcheckbox', 'aria-checked': on.includes(color), title: t(`tag-${color}`), 'aria-label': t(`tag-${color}`),
   onclick: () => { closeLayer(); run(color, !on.includes(color)); },
 })));
 
+/** `entries`: { label, run, icon?, keys?, on?, off? }, { colors } or null for a line. */
 export function menu(x, y, entries) {
   const list = el('div.menu', { role: 'menu' }, entries.map(entry => entry?.colors ? colorRow(entry) : entry
-    ? el('button', { role: 'menuitem', disabled: !!entry.off, onclick: () => { closeLayer(); entry.run(); } },
-      el('span', {}, entry.label), entry.keys && el('kbd', {}, entry.keys))
+    ? el('button', { role: 'menuitem', 'aria-current': entry.on ? 'true' : null, disabled: !!entry.off, onclick: () => { closeLayer(); entry.run(); } },
+      el('i', {}, entry.icon && glyph(entry.icon)), el('span', {}, entry.label), entry.on ? glyph('check', 'on') : entry.keys && el('kbd', {}, entry.keys))
     : el('hr')));
+  // The pointer and the keyboard mark the same entry, never two.
+  list.addEventListener('pointermove', event => {
+    const entry = event.target.closest('[role=menuitem]:not(:disabled)');
+    if (entry && entry !== document.activeElement) entry.focus({ focusVisible: false });
+  });
   list.addEventListener('keydown', event => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step) return;

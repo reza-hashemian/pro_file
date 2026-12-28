@@ -825,3 +825,131 @@ fn tags_follow_a_file_and_can_be_found() {
     assert_eq!(tagged("red"), [lab.token("work/a.txt")]);
     assert_eq!(tagged("blue").len(), 2);
 }
+
+/// Runs the real Git, with none of the settings of this computer.
+#[test]
+fn git_page_from_first_commit_to_a_conflict() {
+    let lab = Lab::new();
+    let run = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let done = git.arg("-C").arg(lab.path("repo")).args(args).output();
+        assert!(done.unwrap().status.success(), "{args:?}");
+    };
+    let ask = |name: &str, more: Value| {
+        let mut input = json!({ "path": lab.token("repo/src") });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        lab.app.call(name, input)
+    };
+    lab.write("repo/src/[1] نام.txt", "one\n");
+    assert_eq!(ask("git_state", json!({})).unwrap(), Value::Null);
+    run(&["init", "-q", "-b", "main"]);
+    run(&["config", "user.name", "t"]);
+    run(&["config", "user.email", "t@t"]);
+
+    let state = ask("git_state", json!({})).unwrap();
+    assert_eq!(
+        (&state["fresh"], &state["remote"]),
+        (&json!(true), &json!(false))
+    );
+    let file = "src/[1] نام.txt";
+    assert_eq!(state["files"][0]["path"], file);
+    assert_eq!(state["files"][0]["at"], lab.token("repo/src/[1] نام.txt"));
+    assert_eq!(ask("git_log", json!({})).unwrap(), json!([]));
+    let diff = ask("git_diff", json!({ "files": [file] })).unwrap();
+    assert_eq!(
+        (&diff["text"], &diff["new"]),
+        (&json!("one\n"), &json!(true))
+    );
+
+    // Out of the first commit again, then in.
+    ask("git_stage", json!({ "files": [file] })).unwrap();
+    let state = ask("git_unstage", json!({ "files": [file] })).unwrap();
+    assert_eq!(state["files"][0]["unstaged"], "?");
+    ask("git_stage", json!({ "files": [file] })).unwrap();
+    let state = ask("git_commit", json!({ "message": "-m first" })).unwrap();
+    assert_eq!(state["files"], json!([]));
+    assert_eq!(ask("git_push", json!({})).unwrap_err().code, Code::NoRemote);
+
+    // Set aside, new files as well, and back.
+    lab.write("repo/src/[1] نام.txt", "changed\n");
+    lab.write("repo/new.txt", "new\n");
+    let state = ask("git_discard", json!({ "files": [file, "new.txt"] })).unwrap();
+    assert_eq!(
+        (
+            state["files"].as_array().unwrap().len(),
+            lab.path("repo/new.txt").exists()
+        ),
+        (0, false)
+    );
+    let name = &state["stashes"][0]["name"];
+    let state = ask("git_stash_back", json!({ "name": name })).unwrap();
+    assert_eq!(
+        (state["files"].as_array().unwrap().len(), &state["stashes"]),
+        (2, &json!([]))
+    );
+    assert_eq!(
+        fs::read_to_string(lab.path("repo/new.txt")).unwrap(),
+        "new\n"
+    );
+
+    // Names that would be switches or do not exist.
+    for bad in ["-D", "--force", "a b", ""] {
+        assert_eq!(
+            ask("git_branch", json!({ "name": bad })).unwrap_err().code,
+            Code::BadBranchName,
+            "{bad}"
+        );
+    }
+    assert!(ask("git_switch", json!({ "name": "--detach" })).is_err());
+    assert!(ask("git_show", json!({ "name": "--output=x" })).is_err());
+
+    // Both sides change one line.
+    run(&["commit", "-qam", "main side"]);
+    run(&["switch", "-qc", "side", "HEAD~1"]);
+    lab.write("repo/src/[1] نام.txt", "other\n");
+    run(&["commit", "-qam", "other side"]);
+    let failed = ask("git_merge", json!({ "name": "main" })).unwrap_err();
+    assert_eq!(failed.code, Code::GitFailed);
+    let state = ask("git_state", json!({})).unwrap();
+    assert_eq!(
+        (&state["doing"], &state["files"][0]["conflict"]),
+        (&json!("merge"), &json!(true))
+    );
+    let state = ask("git_abort", json!({})).unwrap();
+    assert_eq!(state["doing"], Value::Null);
+    assert_eq!(
+        fs::read_to_string(lab.path("repo/src/[1] نام.txt")).unwrap(),
+        "other\n"
+    );
+    // A branch with commits that are nowhere else stays.
+    assert_eq!(
+        ask("git_branch_remove", json!({ "name": "main" }))
+            .unwrap_err()
+            .code,
+        Code::GitFailed
+    );
+    let log = ask("git_log", json!({})).unwrap();
+    assert_eq!(log.as_array().unwrap().len(), 3);
+    let shown = ask("git_show", json!({ "name": log[2]["id"] })).unwrap();
+    assert_eq!(
+        (&shown["message"], &shown["files"][0]["path"]),
+        (&json!("-m first"), &json!(file))
+    );
+
+    // Hooks run only with a yes.
+    let hook = lab.write("repo/.git/hooks/pre-commit", "#!/bin/sh\ntouch ran\n");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    lab.write("repo/more.txt", "x");
+    let add = json!({ "files": ["more.txt", "new.txt"] });
+    assert_eq!(ask("git_stage", add.clone()).unwrap()["ask"], json!(true));
+    assert_eq!(ask("git_state", json!({})).unwrap()["ask"], Value::Null);
+    let mut sure = add;
+    sure["trusted"] = true.into();
+    ask("git_stage", sure).unwrap();
+    assert!(!lab.path("repo/ran").exists());
+    ask("git_commit", json!({ "message": "x", "trusted": true })).unwrap();
+    assert!(lab.path("repo/ran").exists());
+}

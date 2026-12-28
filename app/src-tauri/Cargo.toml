@@ -12,9 +12,17 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+drag = "2"
 pro-file-files.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = { version = "3", default-features = false }
 
 [features]
 # Set by `cargo tauri build`; without it Tauri looks for a dev server.

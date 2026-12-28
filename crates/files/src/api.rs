@@ -45,7 +45,8 @@ struct Inner {
     /// The newest search or measurement; older ones stop when it changes.
     search: AtomicU64,
     measure: AtomicU64,
-    look: AtomicU64,
+    /// The long looks at folders that are still wanted.
+    looks: Mutex<HashSet<u64>>,
     git: AtomicU64,
     watcher: Mutex<Option<(RecommendedWatcher, HashSet<PathBuf>)>>,
     decoding: Gate,
@@ -110,6 +111,29 @@ fn paths(tokens: &[String]) -> Result<Vec<PathBuf>> {
 
 pub(crate) fn answer(value: impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| Failure::new(Code::Other, Path::new(""), e))
+}
+
+#[derive(Deserialize)]
+struct Site {
+    page: Page,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Page {
+    Home,
+    Releases,
+    Issues,
+}
+
+impl Page {
+    fn address(self) -> &'static str {
+        match self {
+            Self::Home => "",
+            Self::Releases => "releases/latest",
+            Self::Issues => "issues",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -181,7 +205,7 @@ impl App {
             next_job: AtomicU64::new(1),
             search: AtomicU64::new(0),
             measure: AtomicU64::new(0),
-            look: AtomicU64::new(0),
+            looks: Mutex::default(),
             git: AtomicU64::new(0),
             watcher: Mutex::new(None),
             decoding: Gate::default(),
@@ -195,11 +219,16 @@ impl App {
     /// Runs one command. Some take long, so never call this on the UI thread.
     pub fn call(&self, name: &str, input: Value) -> Result<Value> {
         match name {
-            "start" => answer(json!({
+            "start" => {
+                // A window that starts again has forgotten its old ones.
+                self.0.looks.lock().unwrap().clear();
+                answer(json!({
                 "platform": std::env::consts::OS,
+                "version": env!("CARGO_PKG_VERSION"),
                 "places": places::places(),
                 "first": self.0.first.lock().unwrap().as_deref().map(token_of),
-            })),
+                }))
+            }
             "disks" => {
                 let mut disks = places::disks();
                 disks.extend(server::connected());
@@ -260,6 +289,17 @@ impl App {
             "terminal" => answer(places::open_terminal(&path_of(&args::<At1>(input)?.path)?)?),
             _ if name.starts_with("look_") => self.insight(name, input),
             _ if name.starts_with("backup_") => self.backup(name, input),
+            _ if name.starts_with("git_") => self.git_page(name, input),
+            // Only this address, whatever the window asks for.
+            "site" => {
+                let page = format!(
+                    "{}/{}",
+                    env!("CARGO_PKG_REPOSITORY"),
+                    args::<Site>(input)?.page.address()
+                );
+                open::that_detached(page).at(Path::new(""))?;
+                Ok(Value::Null)
+            }
             _ => Err(Failure::new(
                 Code::BadRequest,
                 Path::new(name),
@@ -286,9 +326,8 @@ impl App {
         *self.0.first.lock().unwrap() = dir;
     }
 
-    /// The newest long look at a folder; older ones stop when it changes.
-    pub(crate) fn look(&self) -> &AtomicU64 {
-        &self.0.look
+    pub(crate) fn looks(&self) -> &Mutex<HashSet<u64>> {
+        &self.0.looks
     }
 
     pub(crate) fn git_turn(&self) -> &AtomicU64 {

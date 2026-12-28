@@ -216,6 +216,7 @@ mod system {
                 Some(Disk {
                     name: name_of(entry.file_name().to_str()?)?,
                     device: None,
+                    eject: true,
                     path: Some(token_of(&entry.path())),
                     fs: "network".into(),
                     total: 0,

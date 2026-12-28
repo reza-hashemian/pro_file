@@ -142,7 +142,7 @@ export class Grid {
     const old = cell.querySelector('.badge');
     if (old?.title === (badge?.title ?? undefined)) return;
     old?.remove();
-    if (badge) cell.querySelector('.pic').append(el(`i.badge.${badge.kind}`, { title: badge.title }));
+    if (badge) cell.querySelector('.pic').append(el(`i.badge.${badge.kind}`, { title: badge.title }, badge.text));
   }
 
   /** After the selection changed. */

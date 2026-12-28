@@ -100,6 +100,7 @@ const spot = async code => {
 };
 const cell = name => `[...document.querySelectorAll('.cell')].filter(c => c.querySelector('.name')?.textContent === ${Q(name)}).at(-1)?.querySelector('.pic')`;
 const labelled = (selector, text) => `[...document.querySelectorAll(${Q(selector)})].find(n => n.textContent.replace(/[\u2066-\u2069]/g, '').includes(${Q(text)}))`;
+const inGit = text => until(labelled('.git', text) + ' != null', text, 10000);
 const click = async (code, { mods = 0, count = 1, button = 'left' } = {}) => {
   const p = Array.isArray(code) ? code : await spot(code);
   await mouse('mouseMoved', p, { button: 'none', modifiers: mods });
@@ -142,7 +143,7 @@ const same = (a, b) => expect(Q(a) === Q(b), `${Q(a)} is not ${Q(b)}`);
 let good = 0;
 const bad = [];
 const check = async (name, run) => {
-  if (!name.includes(only) && !name.startsWith('home opens')) return;
+  if (!only.split('|').some(part => name.includes(part)) && !name.startsWith('home opens')) return;
   const from = Date.now();
   try {
     await run();
@@ -150,6 +151,7 @@ const check = async (name, run) => {
     console.log(`ok    ${name} (${Date.now() - from} ms)`);
   } catch (error) {
     bad.push(name);
+    if (errors.length) console.log(`      in the window: ${errors.at(-1).slice(0, 600)}`);
     console.log(`FAIL  ${name}\n      ${error.message}`);
     await shot(`fail-${bad.length}`);
     await key('Escape'); await key('Escape');
@@ -312,6 +314,67 @@ await check('drag moves, Ctrl+drag copies', async () => {
   await until(() => has('Music/song.mp3'), 'copied');
   expect(has('song.mp3'), 'the original is gone');
   await quiet();
+});
+const BRIDGE = 'window.__PRO_FILE_BRIDGE__';
+const dragIn = (type, [x, y], paths) => js(`${BRIDGE}.dragIn(${JSON.stringify({ type, paths, x, y })})`);
+await check('copy and paste between programs', async () => {
+  fs.mkdirSync(at('outside'));
+  for (const name of ['from outside.txt', 'cut outside.txt', 'dropped.txt', 'dropped in.txt']) fs.writeFileSync(at(`outside/${name}`), name);
+  await goHome();
+  await click(cell('song.mp3'));
+  await key('Ctrl+C');
+  same(await js(`JSON.stringify(${BRIDGE}.clipboard.held)`), JSON.stringify({ paths: [at('song.mp3')], cut: false }));
+  await click(cell('Videos'), { count: 2 });
+  await inFolder('Videos');
+  const offer = (name, cut) => js(`${BRIDGE}.clipboard.held = ${JSON.stringify({ paths: [at(`outside/${name}`)], cut })}, 1`);
+  await offer('from outside.txt', false);
+  await key('Ctrl+V');
+  await until(() => has('Videos/from outside.txt'), 'pasted');
+  expect(has('outside/from outside.txt'), 'the original is gone');
+  await quiet();
+  await offer('cut outside.txt', true);
+  await key('Ctrl+V');
+  await until(() => has('Videos/cut outside.txt') && !has('outside/cut outside.txt'), 'moved');
+  same(await js(`${BRIDGE}.clipboard.held.paths.length`), 0);
+  await quiet();
+  await goHome();
+});
+await check('drag out of the window and back, and in from other programs', async () => {
+  await drag(cell('song.mp3'), [-20, 300]);
+  same(await js(`JSON.stringify(${BRIDGE}.out)`), JSON.stringify([at('song.mp3')]));
+  expect(!await js(`!!document.querySelector('#ghost, .drop')`), 'traces of the drag');
+  // Back into our own window: moves, as if it had never left.
+  const inbox = await spot(cell('inbox'));
+  await dragIn('enter', inbox, [at('song.mp3')]);
+  await dragIn('over', inbox);
+  expect(await js(`!!document.querySelector('.cell.drop')`), 'no mark on the folder');
+  await dragIn('drop', inbox, [at('song.mp3')]);
+  await js(`${BRIDGE}.endDrag(), 1`);
+  await until(() => has('inbox/song.mp3') && !has('song.mp3'), 'moved');
+  await quiet();
+  await until(`!${cell('song.mp3')}`);
+  await key('Ctrl+Z');
+  await until(() => has('song.mp3'), 'undone');
+  await until(`!!${cell('song.mp3')}`);
+  await sleep(600);
+  // From another program: onto a folder, then onto the empty space. Always a copy.
+  await dragIn('drop', await spot(cell('inbox')), [at('outside/dropped.txt')]);
+  await until(() => has('inbox/dropped.txt'), 'dropped on a folder');
+  await quiet();
+  const empty = await js(`(() => { const r = document.querySelector('#content').getBoundingClientRect(); return [r.x + r.width / 2, r.bottom - 12]; })()`);
+  await dragIn('drop', empty, [at('outside/dropped in.txt')]);
+  await until(() => has('dropped in.txt'), 'dropped on the empty space');
+  expect(has('outside/dropped.txt') && has('outside/dropped in.txt'), 'the originals are gone');
+  await quiet();
+  // The trash is only for our own files, and a web address is not a file.
+  await dragIn('drop', await spot(`document.querySelector('[data-trash]')`), [at('outside/dropped.txt')]);
+  await dragIn('drop', empty, ['https://example.org/x']);
+  await sleep(300);
+  expect(has('outside/dropped.txt'), 'a foreign file went to the trash');
+  expect(!await js(`!!document.querySelector('.dialog')`), 'an error for a web address');
+  // What the next checks expect.
+  for (const name of ['outside', 'dropped in.txt', 'inbox/dropped.txt', 'Videos/from outside.txt', 'Videos/cut outside.txt']) fs.rmSync(at(name), { recursive: true });
+  await until(`!${cell('outside')} && !${cell('dropped in.txt')}`);
 });
 await check('Escape cancels a drag; holding opens the folder', async () => {
   await drag(cell('song.mp3'), cell('Videos'), { drop: false });
@@ -840,6 +903,140 @@ await check('git: a dot on projects with unsaved work', async () => {
   await key('F5');
   await until(`!!document.querySelector('.badge.ahead') && !document.querySelector('.badge.changed')`, 'committed, not pushed');
   await goHome();
+});
+await check('git: commit, push, history, branches, and the page stays while browsing', async () => {
+  const repo = at('repos/mine');
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', path.join(work, 'server.git')]);
+  git('config', 'user.name', 'Sara');
+  git('config', 'user.email', 'sara@example.com');
+  git('remote', 'add', 'origin', path.join(work, 'server.git'));
+  write('repos/mine/src/a b.js', 'one\ntwo\n');
+  write('repos/mine/خانه.txt', 'x');
+  await click(cell('repos'), { count: 2 });
+  await click(cell('mine'), { count: 2 });
+  await inFolder('mine');
+  await click(labelled('.git-chip', 'ابزار گیت'));
+  await inGit('هنوز پوش نشده');
+  await inGit('a b.js');
+  await until(labelled('.badge.letter', '+') + ' != null', 'a mark on the new file');
+  await until(labelled('.git-chip', '۲ تغییر') + ' != null', 'the changes in the status bar');
+  await click(labelled('.git .file .name', 'a b.js'));
+  await until(labelled('.diff .add', '+two') + ' != null', 'the new text');
+  await shot('32-git-changes');
+  await click(`${labelled('.git .file', 'a b.js')}.querySelector('.tool:last-child')`);
+  await inGit('آمادهٔ کامیت (۱)');
+  await click(`document.querySelector('.git textarea')`);
+  await cdp('Input.insertText', { text: 'صفحهٔ اول' });
+  await click(labelled('.git .btn:not(:disabled)', 'کامیت'));
+  await until(() => git('log', '-1', '--format=%s').trim() === 'صفحهٔ اول', 'the commit');
+  same(git('show', '--name-only', '--format=').trim(), 'src/a b.js');
+  await inGit('تغییرات (۱)');
+  await click(labelled('.git .btn:not(:disabled)', 'پوش'));
+  await inGit('با سرور یکی است');
+  same(git('rev-parse', 'origin/main'), git('rev-parse', 'main'));
+  // Setting a change aside and getting it back.
+  write('repos/mine/a.txt', 'changed');
+  await click(labelled('.git .btn:not(:disabled)', 'بررسی سرور'));
+  await inGit('a.txt');
+  await click(`${labelled('.git .file', 'a.txt')}.querySelector('[title="کنار گذاشتن تغییر"]')`);
+  await click(labelled('.dialog .btn', 'کنار گذاشتن'));
+  await inGit('کنار گذاشته‌ها (۱)');
+  same(fs.readFileSync(at('repos/mine/a.txt'), 'utf8') === 'changed', false);
+  await click(labelled('.git .link', 'برگرداندن'));
+  await until(() => fs.readFileSync(at('repos/mine/a.txt'), 'utf8') === 'changed', 'the change is back');
+  await inGit('a.txt');
+  // Branches.
+  await click(labelled('.git .seg button', 'شاخه‌ها'));
+  await click(`document.querySelector('.new-branch input')`);
+  await cdp('Input.insertText', { text: 'bad name' });
+  await click(labelled('.git .btn:not(:disabled)', 'ساختن شاخه'));
+  await until(labelled('.git .problem', 'این نام برای شاخه درست نیست') + ' != null');
+  await js(`document.querySelector('.new-branch input').select()`);
+  await cdp('Input.insertText', { text: 'feature/x' });
+  await click(labelled('.git .btn:not(:disabled)', 'ساختن شاخه'));
+  await until(labelled('.git .branch.on', 'feature/x') + ' != null', 'the new branch');
+  git('commit', '-aqm', 'on the side');
+  await click(labelled('.git .branch .name', 'main'));
+  await until(() => git('branch', '--show-current').trim() === 'main', 'switched');
+  write('repos/mine/main only.txt');
+  git('add', '.');
+  git('commit', '-qm', 'on main');
+  await until(labelled('.git .branch.on', 'main') + ' != null');
+  await click(`${labelled('.git .branch', 'feature/x')}.querySelector('.tool')`);
+  await click(labelled('.menu [role=menuitem]', 'ادغام در main'));
+  await click(labelled('.dialog .btn', 'ادغام'));
+  await inGit('۳ کامیت پوش نشده');
+  await shot('33-git-branches');
+  await click(labelled('.git .seg button', 'تاریخچه'));
+  await until(`document.querySelectorAll('.commit-row').length === 5`, 'five commits');
+  same(await js(`document.querySelectorAll('.commit-row .pill.ahead').length`), 3);
+  await shot('34-git-history');
+  // The page stays while one goes elsewhere.
+  await goHome();
+  await until(`!document.querySelector('.git-chip') && document.querySelectorAll('.commit-row').length === 5`, 'the page stays');
+  await click(labelled('.commit-row', 'on main'));
+  await click(labelled('.git .file .name', 'main only.txt'));
+  await until(`!!document.querySelector('.git .diff') || !!document.querySelector('.git .dim')`);
+  await click(`document.querySelector('#panel > header [title="بستن"]')`);
+  await quiet();
+});
+await check('git: a project that names programs is asked about first', async () => {
+  const git = (...a) => execFileSync('git', ['-C', at('repos/evil'), ...a]);
+  write('repos/evil/a.txt');
+  git('init', '-q', '-b', 'main');
+  const trace = path.join(work, 'evil-ran');
+  git('config', 'core.fsmonitor', `touch ${Q(trace)}; false`);
+  await click(cell('repos'), { count: 2 });
+  await click(cell('evil'), { count: 2 });
+  await inFolder('evil');
+  await click(labelled('.git-chip', 'گیت'));
+  await until(labelled('.dialog', 'اعتماد داری') + ' != null', 'the question');
+  expect(!fs.existsSync(trace), 'its program ran');
+  await click(labelled('.dialog .btn', 'انصراف'));
+  await until(`!document.querySelector('.git') && !document.querySelector('#layer > *')`, 'nothing opened');
+  expect(!fs.existsSync(trace), 'its program ran');
+  await goHome();
+});
+await check('about: the version, a newer one, and no answer', async () => {
+  await click(`document.querySelector('[title="گزینه‌ها"]')`);
+  await click(labelled('.menu [role=menuitem]', 'دربارهٔ'));
+  await until(labelled('.about', 'نسخهٔ') + ' != null');
+  const press = async (code, text) => {
+    await js(`window.fetch = async () => { ${code} }`);
+    await click(labelled('.about .btn', 'بررسی به‌روزرسانی'));
+    await until(labelled('.about [role=status]', text) + ' != null', text);
+  };
+  await js(`(window.realFetch = window.fetch, 1)`);
+  await press(`return new Response(JSON.stringify({ tag_name: 'v0.0.9', body: '' }))`, 'آخرین نسخه را داری');
+  await press(`return new Response(JSON.stringify({ tag_name: 'v99.0.0', body: '<b>news</b>' }))`, 'نسخهٔ 99.0.0 آمده است');
+  await shot('35-about');
+  await press(`throw new TypeError('offline')`, 'گیت‌هاب جواب نداد');
+  await js('window.fetch = window.realFetch');
+  await click(`document.querySelector('#panel > header [title="بستن"]')`);
+  await quiet();
+});
+await check('tools stay open while one works in the files', async () => {
+  await goHome();
+  await click(`document.querySelector('[title="گزینه‌ها"]')`);
+  await until(`document.querySelectorAll('.menu :focus').length === 1`);
+  const lit = `[...document.querySelectorAll('.menu [role=menuitem]')].filter(n => getComputedStyle(n).backgroundColor !== 'rgba(0, 0, 0, 0)').length`;
+  await mouse('mouseMoved', await spot(labelled('.menu [role=menuitem]', 'فایل‌های تکراری')), { button: 'none' });
+  await until(`${lit} === 1`, 'one marked entry');
+  await click(labelled('.menu [role=menuitem]', 'فایل‌های تکراری'));
+  await until(`!!document.querySelector('.tools .twins') || ${labelled('.tools b', 'فایل تکراری پیدا نشد')} != null`, 'the result', 20000);
+  const before = await js(`document.querySelector('.tools').textContent`);
+  await click(cell('Documents'), { count: 2 });
+  await inFolder('Documents');
+  await goHome();
+  same(await js(`document.querySelector('.tools').textContent`), before);
+  await click(`document.querySelector('#panel-button')`);
+  await until(`document.querySelector('#panel').hidden`, 'hidden');
+  await click(`document.querySelector('#panel-button')`);
+  await until(`!document.querySelector('#panel').hidden`, 'back');
+  same(await js(`document.querySelector('.tools').textContent`), before);
+  await click(`document.querySelector('#panel > header [title="بستن"]')`);
+  await quiet();
 });
 await check('a connected backup disk offers its plan and starts nothing', async () => {
   await js(`(() => { const b = window.__PRO_FILE_BRIDGE__; const real = window.realCall = b.call; window.asked = [];

@@ -2,7 +2,9 @@ import { el } from './dom.js';
 import { call } from './backend.js';
 import { glyph } from './icons.js';
 import { t, num, size, date, errorText, duration } from './i18n.js';
-import { ask, closeLayer, openBox, showError, toast } from './dialogs.js';
+import { ask, showError, toast } from './dialogs.js';
+import { openPage, reveal } from './panel.js';
+import { nameOf as diskName } from './sidebar.js';
 
 /* Kept while the page is closed: a full scan takes hours. */
 const scans = new Map(); // drive device → { id, event, paused }
@@ -14,13 +16,24 @@ export const setActions = next => { actions = next; };
 
 /** Opens the page for the drive that holds this volume. */
 export async function openHealth(device) {
-  const body = el('div.health', {}, el('p.wait', {}, t('h-reading')));
-  const mine = shown = { device, body };
-  openBox(t('health'), body, () => { if (shown === mine) shown = null; });
+  if (shown?.device === device) {
+    reveal(shown.page);
+    return refresh();
+  }
+  const mine = { device, body: el('div.health', {}, el('p.wait', {}, t('h-reading'))) };
+  mine.page = openPage('health', t('health'), mine.body, () => { if (shown === mine) shown = null; });
+  shown = mine;
+  await refresh();
+}
+
+/** What is on the page stays until the new report is here. */
+async function refresh() {
+  const mine = shown;
+  if (!mine) return;
   try {
-    mine.report = await call('health', { device });
+    mine.report = await call('health', { device: mine.device });
   } catch (error) {
-    body.replaceChildren(el('p.wait', {}, errorText(error)));
+    mine.body.replaceChildren(el('p.wait', {}, errorText(error)));
     return;
   }
   if (shown === mine) draw();
@@ -55,7 +68,7 @@ function draw() {
       el('b', {}, t(`f-${f.code}`, { n: f.n, name: nameOf(drive.volumes.find(v => v.device === f.device) ?? drive.volumes[0] ?? {}) })),
       el('p', {}, t(`a-${f.code}`))))),
     strays.length > 0 && el('ul.findings', {}, el('li.watch', {}, el('b', {}, t('f-strays')), el('p', {}, t('a-strays')),
-      strays.map(s => el('button.link', { dir: 'ltr', onclick: () => { closeLayer(); actions.go(s.path); } }, s.name)))),
+      strays.map(s => el('button.link', { dir: 'ltr', onclick: () => actions.go(s.path) }, s.name)))),
     el('h4', {}, t('h-facts')), facts,
     el('h4', {}, t('h-volumes')), drive.volumes.filter(v => v.fs !== 'swap').map(volumeRow),
     el('h4', {}, t('h-surface')), surface(drive),
@@ -68,7 +81,7 @@ function volumeRow(volume) {
   const busy = result === 'busy';
   const state = busy ? t('h-checking') : result === true ? t('h-fs-good') : result === false ? t('h-fs-bad')
     : volume.lock ? t(`l-${volume.lock}`) : t('h-fs-unknown');
-  const checkable = volume.check && volume.lock !== 'system';
+  const checkable = volume.check && (volume.online || volume.lock !== 'system');
   return el('div.volume', {},
     el('div', {}, el('div.title', {}, el('b', { dir: 'auto' }, nameOf(volume)), el('small', {}, `${volume.fs} ${volume.device}`)), el('p', {}, state)),
     volume.mounted && !volume.system && el('button.btn', { onclick: () => rescue(volume) }, t('h-rescue')),
@@ -79,15 +92,16 @@ function volumeRow(volume) {
 /** Runs `work` while the volume is not mounted, and mounts it again after. */
 async function detached(volume, work) {
   const { device } = volume;
+  const mounted = volume.mounted && !volume.online;
   checks.set(device, 'busy');
   redraw();
   let result;
   try {
-    if (volume.mounted) await call('unmount', { device });
+    if (mounted) await call('unmount', { device });
     try {
       result = await work();
     } finally {
-      if (volume.mounted) await call('mount', { device }).catch(showError);
+      if (mounted) await call('mount', { device }).catch(showError);
     }
   } catch (error) {
     showError(error);
@@ -95,7 +109,7 @@ async function detached(volume, work) {
   if (typeof result === 'boolean') checks.set(device, result);
   else checks.delete(device);
   actions.changed();
-  if (shown) openHealth(shown.device);
+  refresh();
   return result;
 }
 
@@ -104,10 +118,9 @@ const redraw = () => { if (shown?.report) draw(); };
 async function check(volume) {
   if (volume.mounted) {
     const sure = await ask({
-      title: t('h-check-title', { name: nameOf(volume) }), text: t('h-check-text'), list: [volume.check], code: true,
+      title: t('h-check-title', { name: nameOf(volume) }), text: t(volume.online ? 'h-check-online' : 'h-check-text'), list: [volume.check], code: true,
       buttons: [{ label: t('cancel'), value: false }, { label: t('h-check'), value: true, style: 'main' }],
     });
-    openHealth(volume.device);
     if (!sure) return;
   }
   await detached(volume, () => call('health_check', { device: volume.device }));
@@ -116,10 +129,9 @@ async function check(volume) {
 async function repair(volume) {
   const sure = await ask({
     title: t('h-repair-title', { name: nameOf(volume) }),
-    text: t(volume.fs === 'ntfs' ? 'h-repair-ntfs' : 'h-repair-text'), list: [volume.repair], code: true,
+    text: t(volume.online ? 'h-repair-online' : volume.fs === 'ntfs' ? 'h-repair-ntfs' : 'h-repair-text'), list: [volume.repair], code: true,
     buttons: [{ label: t('cancel'), value: false, style: 'main' }, { label: t('h-repair'), value: true, style: 'danger' }],
   });
-  openHealth(volume.device);
   if (!sure) return;
   const done = await detached(volume, () => call('health_repair', { device: volume.device, command: volume.repair }));
   if (done != null) toast(t(done ? 'h-repaired' : 'h-not-repaired'));
@@ -130,10 +142,10 @@ async function rescue(volume) {
   const to = await ask({
     title: t('h-rescue-title', { name: nameOf(volume) }), text: t(others.length ? 'h-rescue-text' : 'h-rescue-nowhere'),
     buttons: [{ label: t('cancel'), value: null }, ...others.map(d => ({
-      label: t('h-rescue-to', { name: d.system ? t('home') : d.name, free: size(d.free) }), value: d.system ? actions.home() : d.path,
+      label: t('h-rescue-to', { name: d.system ? t('home') : diskName(d), free: size(d.free) }), value: d.system ? actions.home() : d.path,
     }))],
   });
-  if (!to) return openHealth(volume.device);
+  if (!to) return;
   try {
     await call('health_rescue', { device: volume.device, to });
     toast(t('h-rescue-started'));
@@ -178,7 +190,7 @@ async function start(drive, quick) {
   const device = drive.volumes[0].device;
   try {
     // Events can arrive before the answer does.
-    scans.set(drive.device, { quick, event: null });
+    scans.set(drive.device, { quick, device, event: null });
     redraw();
     const id = await call('health_scan', { device, quick });
     const scan = scans.get(drive.device);
@@ -191,7 +203,7 @@ async function start(drive, quick) {
 }
 
 export function scanEvent(event) {
-  const key = [...scans.keys()].find(k => scans.get(k).id === event.id || (scans.get(k).id == null && event.device.startsWith(k)));
+  const key = [...scans.keys()].find(k => scans.get(k).id === event.id || (scans.get(k).id == null && scans.get(k).device === event.device));
   const scan = scans.get(key);
   if (!scan) return;
   if (event.state === 'cancelled') scans.delete(key);

@@ -268,7 +268,7 @@ impl App {
 }
 
 fn not_mounted(volume: &Volume) -> Result<()> {
-    if volume.mounts.is_empty() {
+    if volume.online || volume.mounts.is_empty() {
         return Ok(());
     }
     Err(Failure::io(

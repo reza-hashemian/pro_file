@@ -26,6 +26,25 @@ export function picture(item, edge) {
   return (bridge ? bridge.picture(item.path) : tauri.core.convertFileSrc(item.path, 'preview')) + query;
 }
 
+/** The system clipboard: { paths, cut }. No paths when it holds something else. */
+export const clipboard = bridge?.clipboard ?? {
+  read: () => tauri.core.invoke('clipboard_read'),
+  write: held => tauri.core.invoke('clipboard_write', { held }),
+};
+
+/** Goes on with a drag outside the window. Settles when it has ended. */
+export const dragOut = paths => (bridge ? bridge.dragOut(paths) : tauri.core.invoke('drag_out', { paths }));
+
+/** Files dragged in from other programs: { type: enter|over|drop|leave, paths, x, y }.
+ * They come as plain paths; everywhere else in the window `%` starts an escaped byte. */
+export function onDragIn(handler) {
+  if (bridge) return bridge.onDragIn(handler);
+  // Only Windows counts in real pixels of the screen.
+  const scale = () => (navigator.userAgent.includes('Windows') ? devicePixelRatio : 1);
+  return tauri.webview.getCurrentWebview().onDragDropEvent(({ payload: { type, paths, position } }) =>
+    handler({ type, paths: paths?.map(path => path.replaceAll('%', '%25')), x: position && position.x / scale(), y: position && position.y / scale() }));
+}
+
 const shell = tauri?.window?.getCurrentWindow();
 export const appWindow = {
   close: () => shell?.close(),

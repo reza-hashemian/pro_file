@@ -1,4 +1,4 @@
-//! Windows and macOS: not built yet. Saying so is better than guessing.
+//! macOS: not built yet. Saying so is better than guessing.
 
 use std::io;
 

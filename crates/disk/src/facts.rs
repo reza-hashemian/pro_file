@@ -42,6 +42,8 @@ pub struct Volume {
     /// The exact programs that `check` and `repair` start.
     pub check: Option<String>,
     pub repair: Option<String>,
+    /// They work while the volume is mounted, and take care of that themselves.
+    pub online: bool,
     /// The running system lives here.
     pub system: bool,
 }
@@ -107,6 +109,69 @@ pub fn smart_from_nvme(
     }
 }
 
+/// The table as the disk sends it: two bytes, then rows of twelve. `None` for a
+/// disk that sent nothing.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn smart_from_ata_table(failing: bool, table: &[u8]) -> Option<Smart> {
+    let (mut rows, mut hours, mut warm) = (Vec::<AtaRow>::new(), 0, None);
+    for row in table.get(2..362)?.as_chunks::<12>().0 {
+        // Some makers use the upper bytes for other counts.
+        let raw = u32::from_le_bytes([row[5], row[6], row[7], row[8]]);
+        let name = match row[0] {
+            5 => "reallocated-sector-count",
+            9 => {
+                hours = raw;
+                "power-on-hours"
+            }
+            187 => "reported-uncorrect",
+            // 194 is the usual place, 190 the one of a few makers.
+            190 | 194 => {
+                if warm.is_none() || row[0] == 194 {
+                    warm = Some(row[5]);
+                }
+                "temperature"
+            }
+            197 => "current-pending-sector",
+            198 => "offline-uncorrectable",
+            199 => "udma-crc-error-count",
+            202 => "percent-lifetime-remaining",
+            231 => "ssd-life-left",
+            233 => "media-wearout-indicator",
+            0 => continue,
+            _ => "other",
+        };
+        rows.push((name, row[3].into(), 0, raw.into()));
+    }
+    let kelvin = warm.map_or(0.0, |c| f64::from(c) + 273.15);
+    (!rows.is_empty()).then(|| smart_from_ata(failing, u64::from(hours) * 3600, kelvin, &rows))
+}
+
+/// The health log of an NVMe disk, 512 bytes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn smart_from_nvme_log(log: &[u8]) -> Option<Smart> {
+    let number = |at: usize| {
+        let eight = log.get(at..at + 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(eight))
+    };
+    let kelvin = u16::from_le_bytes([*log.get(1)?, *log.get(2)?]);
+    // A real disk always has a temperature.
+    if kelvin == 0 {
+        return None;
+    }
+    let names = ["spare", "temperature", "reliability", "read-only", "memory"];
+    let warnings: Vec<String> = (0..names.len())
+        .filter(|bit| log[0] >> bit & 1 == 1)
+        .map(|bit| names[bit].to_owned())
+        .collect();
+    Some(smart_from_nvme(
+        &warnings,
+        number(128)?,
+        kelvin.into(),
+        Some(log[5]),
+        number(160)?,
+    ))
+}
+
 /// Some SSDs put their remaining life where the temperature belongs. No disk
 /// works at 90 degrees, so such a number is not shown at all.
 fn celsius(kelvin: f64) -> Option<i64> {
@@ -143,6 +208,39 @@ mod tests {
     fn impossible_temperature_is_left_out() {
         assert_eq!(smart_from_ata(false, 0, 369.15, &[]).temperature, None);
         assert_eq!(smart_from_ata(false, 0, 0.0, &[]).temperature, None);
+    }
+
+    #[test]
+    fn a_table_as_the_disk_sends_it() {
+        let mut table = [0u8; 512];
+        let rows: [[u8; 12]; 5] = [
+            [5, 0, 0, 100, 100, 8, 0, 0, 0, 9, 9, 0],
+            [9, 0, 0, 90, 90, 0x37, 0x0c, 0, 0, 0, 0, 0],
+            [190, 0, 0, 70, 60, 30, 0, 0, 0, 0, 0, 0],
+            [194, 0, 0, 26, 40, 26, 0, 0, 0, 18, 0, 0],
+            [198, 0, 0, 100, 100, 3, 0, 0, 0, 0, 0, 0],
+        ];
+        table[2..62].copy_from_slice(rows.concat().as_slice());
+        let smart = smart_from_ata_table(false, &table).unwrap();
+        assert_eq!((smart.hours, smart.temperature), (Some(3127), Some(26)));
+        assert_eq!((smart.reallocated, smart.uncorrectable), (8, 3));
+        assert!(!smart.failing && smart_from_ata_table(true, &table).unwrap().failing);
+        assert_eq!(smart_from_ata_table(false, &[0; 512]), None);
+        assert_eq!(smart_from_ata_table(false, &[1; 100]), None);
+    }
+
+    #[test]
+    fn a_log_as_the_disk_sends_it() {
+        let mut log = [0u8; 512];
+        (log[0], log[1], log[2], log[5]) = (0b1, 0x2d, 0x01, 7);
+        (log[128], log[129], log[160]) = (0x10, 0x01, 4);
+        let smart = smart_from_nvme_log(&log).unwrap();
+        assert_eq!((smart.hours, smart.temperature), (Some(272), Some(28)));
+        assert_eq!((smart.life, smart.reported), (Some(93), 4));
+        assert!(smart.failing);
+        log[0] = 0b10; // Only warm.
+        assert!(!smart_from_nvme_log(&log).unwrap().failing);
+        assert_eq!(smart_from_nvme_log(&[0; 512]), None);
     }
 
     #[test]

@@ -23,6 +23,10 @@ window.__PRO_FILE_BRIDGE__ = {
     source.onmessage = e => handler(JSON.parse(e.data));
     source.onopen = ready;
   }),
+  // Stand-ins for the desktop. Tests play the other program through them.
+  clipboard: { held: { paths: [], cut: false }, async read() { return this.held; }, async write(held) { this.held = held; } },
+  dragOut(paths) { this.out = paths; return new Promise(end => { this.endDrag = end; }); },
+  onDragIn(handler) { this.dragIn = handler; },
   picture: token => `/picture/${key}/${encodeURIComponent(token)}`,
 };
 "#;

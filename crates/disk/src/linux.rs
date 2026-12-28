@@ -132,6 +132,7 @@ pub fn drives() -> io::Result<Vec<Drive>> {
             system: swap || mounts.iter().any(|m| !is_removable_place(m)),
             check,
             repair,
+            online: false,
             fs,
             mounts,
             device,

@@ -3,6 +3,7 @@
 mod api;
 mod backups;
 mod error;
+mod git;
 mod health;
 mod insight;
 mod list;
@@ -20,3 +21,5 @@ pub use error::{Code, Failure};
 pub use list::{Item, ItemKind, list, path_of, token_of};
 pub use ops::{Control, OnConflict, Outcome, Progress, Transfer, free_name};
 pub use preview::Picture;
+#[cfg(windows)]
+pub use pro_file_disk::helper as disk_helper;

@@ -54,6 +54,13 @@ pub enum Code {
     ShortPassword,
     /// Encrypted files need the password.
     Locked,
+    /// Git is not installed.
+    NoGit,
+    /// `detail` has Git's own words.
+    GitFailed,
+    /// The project has no server to send to.
+    NoRemote,
+    BadBranchName,
     DiskStuck,
     DiskLost,
     Cancelled,

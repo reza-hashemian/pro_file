@@ -1,14 +1,18 @@
 import { $, el } from './dom.js';
-import { appWindow, call, onEvent } from './backend.js';
+import { appWindow, call, clipboard, dragOut, onDragIn, onEvent } from './backend.js';
 import { Grid } from './grid.js';
 import { glyph } from './icons.js';
 import * as i18n from './i18n.js';
-import { COLORS, TAG, TRASH, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
+import { COLORS, TAG, TRASH, nameOf as diskName, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
 import { openHealth, rescued, scanEvent, setActions } from './health.js';
 import { backupEnded, backupProgress, disksArrived, newBackup, openBackups, setBackupActions } from './backup.js';
 import { lookProgress, openLeftovers, openSpace, openTwins, setToolActions } from './tools.js';
 import { openPalette, paletteFound } from './palette.js';
 import { openServer } from './server.js';
+import { openAbout, startAbout } from './about.js';
+import { gitChip, gitLook, gitMark, openGit, startGit, toggleGit } from './git.js';
+import { hidePanel, panelButton, startPanel } from './panel.js';
+import { baseName, parentOf as folderOf, setPlatform } from './paths.js';
 import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, showProblems, toast } from './dialogs.js';
 
 const { t } = i18n;
@@ -27,11 +31,20 @@ let otherStale = false; // Changed while something was dragged or typed.
 let live; // The grid that has the keyboard.
 let spot; // Where the shown tab is drawn.
 let other = null; // The second pane: { tab, grids, live, spot }
-let clipboard = { paths: [], cut: false };
+let shelf = { paths: [], cut: false }; // What the system clipboard held when last seen.
 let searchId = 0;
 
 const mac = () => platform === 'macos';
 const command = e => (mac() ? e.metaKey : e.ctrlKey);
+
+const guard = run => async (...input) => {
+  clearToast(); // Its Undo button would now undo something else.
+  try {
+    return await run(...input);
+  } catch (error) {
+    showError(error);
+  }
+};
 
 /* ---------- tabs and going places ---------- */
 
@@ -120,18 +133,18 @@ const busy = () => held || $('.rename') || $('#ghost') || $('.band');
  * replaced meanwhile would be lost. */
 let held = false;
 let letGo = [];
+const handUp = () => setTimeout(() => { // After the click event.
+  held = false;
+  for (const go of letGo.splice(0)) go();
+});
 function watchHand() {
-  const up = () => setTimeout(() => { // After the click event.
-    held = false;
-    for (const go of letGo.splice(0)) go();
-  });
   addEventListener('pointerdown', () => { held = true; }, true);
-  addEventListener('pointerup', up, true);
-  addEventListener('pointercancel', up, true);
-  addEventListener('blur', up);
+  addEventListener('pointerup', handUp, true);
+  addEventListener('pointercancel', handUp, true);
+  addEventListener('blur', handUp);
 }
 /** While dragging, folders must still open under the pointer. */
-const handUp = () => (held && !$('#ghost') ? new Promise(done => { letGo.push(done); }) : null);
+const handFree = () => (held && !$('#ghost') ? new Promise(done => { letGo.push(done); }) : null);
 
 async function read(path) {
   if (path.startsWith(TAG)) {
@@ -157,7 +170,7 @@ async function loadNow({ quiet = false } = {}) {
   wanted.stale = true; // Until what is read now has been drawn.
   try {
     const data = await read(state.path);
-    await handUp();
+    await handFree();
     if (mine !== loading || wanted !== tab) return overtaken(wanted);
     // Typing a name is never cut off, not even by a reload that was asked for.
     if (busy() && (quiet || (state.data && $('.rename')))) return reloadSoon();
@@ -227,25 +240,33 @@ const hostOf = own => {
   const state = () => own.history[own.at];
   return {
     isSelected: item => state().selection.has(item.path) || (own.view === 'cols' && own.columns.some(c => c.next === item.path)),
-    isCut: item => clipboard.cut && clipboard.paths.includes(item.path),
+    isCut: item => shelf.cut && shelf.paths.includes(item.path),
     thumbs: () => state().path !== TRASH,
-    badge: item => gitBadge(state().git?.[item.path]),
+    badge: item => gitMark(item) ?? gitBadge(state().git?.[item.path]),
   };
 };
 
 function gitBadge(state) {
   if (!state) return null;
   const { changed, ahead, branch } = state;
+  if (settings.git === false) return null;
   if (changed) return { kind: 'changed', title: t('g-changed', { n: changed, branch }) };
-  if (ahead) return { kind: 'ahead', title: t('g-ahead', { n: ahead, branch }) };
-  if (ahead == null) return { kind: 'ahead', title: t('g-alone', { branch }) };
+  if (ahead) return { kind: 'ahead', text: `↑${i18n.num(ahead)}`, title: t('g-ahead', { n: ahead, branch }) };
+  if (ahead == null) return { kind: 'ahead', text: '↑', title: t('g-alone', { branch }) };
   return null;
 }
 
 /** Asks Git after the folder is shown, and not again for every small change. */
 async function readGit(state, quiet) {
-  if (noFolder() || (quiet && performance.now() - (state.gitAt ?? -1e9) < 5000)) return;
+  if (noFolder()) return gitLook(null);
+  if (quiet && performance.now() - (state.gitAt ?? -1e9) < 5000) {
+    // Not lost, only later: the last change of a series counts too.
+    state.gitLater ??= setTimeout(() => { state.gitLater = null; if (state === here()) readGit(state); }, 5000);
+    return;
+  }
   state.gitAt = performance.now();
+  gitLook(state.path);
+  if (settings.git === false) return;
   const found = await call('look_git', { path: state.path }).catch(() => null);
   if (!found) return;
   state.git = found;
@@ -272,11 +293,11 @@ const connectServer = () => openServer(async path => {
 function diskMenu(event, disk, eject) {
   event.preventDefault();
   menu(event.clientX, event.clientY, [
-    { label: t('open'), run: () => go(disk.path) },
-    { label: t('openTab'), run: () => openTab(disk.path) },
-    disk.device && { label: t('health'), run: () => openHealth(disk.device) },
+    { icon: 'documents', label: t('open'), run: () => go(disk.path) },
+    { icon: 'tab', label: t('openTab'), run: () => openTab(disk.path) },
+    disk.device && { icon: 'pulse', label: t('health'), run: () => openHealth(disk.device) },
     eject && null,
-    eject && { label: t('eject'), run: () => eject() },
+    eject && { icon: 'eject', label: t('eject'), run: () => eject() },
   ].filter(entry => entry === null || entry));
 }
 
@@ -523,12 +544,17 @@ function drawBar() {
     crumbs, views,
     isTrash() ? tool('trash', t('emptyTrash'), emptyTrash, !data.items.length) : tool('plus', t('newFolder'), newFolder, noFolder()),
     tool('gear', t('options'), e => optionsMenu(e.currentTarget)),
-    search,
+    search, panelButton(),
   );
   if (searching) {
     search.focus();
     search.setSelectionRange(caret, caret);
   }
+}
+
+async function showInFolder(path) {
+  await go(folderOf(path));
+  select([path], path);
 }
 
 function drawStatus() {
@@ -543,7 +569,7 @@ function drawStatus() {
     left = tab.search.done ? t(tab.search.limited ? 'limited' : 'found', { n: total }) : t('searching', { n: total });
   }
   const right = tab.search ? t('searchNote') : state.data.free != null ? t('free', { size: i18n.size(state.data.free) }) : '';
-  $('#status').replaceChildren(el('span', {}, left), el('span', {}, right));
+  $('#status').replaceChildren(el('span', {}, left), gitChip() ?? '', el('span', {}, right));
 }
 
 function setView(view) {
@@ -700,52 +726,69 @@ function follow(move, end) {
   addEventListener('pointerup', stop);
   addEventListener('pointercancel', cancel);
   addEventListener('keydown', key, true);
+  return cancel;
 }
 
 /* ---------- drag and drop ---------- */
 
+/** What lies under the pointer and takes files: { node, path }. */
+function dropPlace(x, y, paths) {
+  const under = document.elementFromPoint(x, y);
+  const cell = under?.closest('.cell');
+  if (cell) {
+    const owner = [...grids, ...other?.grids ?? []].find(g => g.sheet.contains(cell));
+    const over = owner?.items[cell.dataset.i];
+    if (over?.kind === 'dir' && !paths.includes(over.path)) return { node: cell, path: over.path };
+  }
+  const place = under?.closest('[data-drop],[data-trash]');
+  return place && { node: place, path: place.dataset.drop ?? TRASH };
+}
+
+/** The place that is marked while something is dragged over it. */
+const target = {
+  now: null,
+  set(next) {
+    if (next?.node === this.now?.node) return;
+    this.clear();
+    if (!next) return;
+    this.now = next;
+    next.node.classList.add('drop');
+    // Holding over a folder opens it, as on macOS.
+    if (next.path !== TRASH && next.path !== here().path && !other?.spot.contains(next.node)) {
+      this.spring = setTimeout(() => { this.clear(); go(next.path); }, 1100);
+    }
+  },
+  clear() {
+    clearTimeout(this.spring);
+    this.now?.node.classList.remove('drop');
+    this.now = null;
+  },
+};
+
 function drag(event, grid, item) {
   const [x, y] = [event.clientX, event.clientY];
   const wasOnly = here().selection.size > 1 && here().selection.has(item.path);
-  let ghost, target, spring, paths;
-  const release = () => {
-    clearTimeout(spring);
-    target?.node.classList.remove('drop');
-    target = null;
+  let ghost, paths;
+  const leave = () => {
+    if (!ghost) return;
+    cancel();
+    sendOut(paths);
   };
-  const find = e => {
-    const under = document.elementFromPoint(e.clientX, e.clientY);
-    const cell = under?.closest('.cell');
-    if (cell) {
-      const owner = [...grids, ...other?.grids ?? []].find(g => g.sheet.contains(cell));
-      const over = owner?.items[cell.dataset.i];
-      if (over?.kind === 'dir' && !paths.includes(over.path)) return { node: cell, path: over.path };
-    }
-    const place = under?.closest('[data-drop],[data-trash]');
-    return place && { node: place, path: place.dataset.drop ?? TRASH };
-  };
-  follow(e => {
+  const cancel = follow(e => {
     if (!ghost) {
       if (Math.hypot(e.clientX - x, e.clientY - y) < 6) return;
       paths = [...here().selection];
       ghost = el('div', { id: 'ghost' }, paths.length > 1 ? t('items', { n: paths.length }) : item.name);
       document.body.append(ghost);
     }
+    if (e.clientX < 0 || e.clientY < 0 || e.clientX >= innerWidth || e.clientY >= innerHeight) return leave();
     ghost.style.left = `${e.clientX + 12}px`;
     ghost.style.top = `${e.clientY + 10}px`;
-    const next = find(e);
-    if (next?.node === target?.node) return;
-    release();
-    if (!next) return;
-    target = next;
-    next.node.classList.add('drop');
-    // Holding over a folder opens it, as on macOS.
-    if (next.path !== TRASH && next.path !== here().path && !other?.spot.contains(next.node)) {
-      spring = setTimeout(() => { release(); go(next.path); }, 1100);
-    }
+    target.set(dropPlace(e.clientX, e.clientY, paths));
   }, e => {
-    const drop = target;
-    release();
+    removeEventListener('blur', leave);
+    const drop = target.now;
+    target.clear();
     if (!ghost) {
       // A plain click on one of several selected files selects only that one.
       if (e && wasOnly && !command(e) && !e.shiftKey) select([item.path]);
@@ -754,13 +797,47 @@ function drag(event, grid, item) {
       return;
     }
     ghost.remove();
-    if (!e || !drop) return;
-    if (drop.path === TRASH) return trash(paths);
-    // Another disk copies, the same disk moves; Ctrl and Shift decide otherwise.
-    const sameDisk = diskOf(paths[0])?.path === diskOf(drop.path)?.path;
-    const copy = e.shiftKey ? false : e.ctrlKey || e.altKey || !sameDisk;
-    transfer(paths, drop.path, copy);
+    if (e && drop) dropOwn(paths, drop.path, e);
   });
+  // Switching to another window with the keyboard, the button still down.
+  addEventListener('blur', leave);
+}
+
+function dropOwn(paths, to, keys = {}) {
+  if (to === TRASH) return trash(paths);
+  // Another disk copies, the same disk moves; Ctrl and Shift decide otherwise.
+  const sameDisk = diskOf(paths[0])?.path === diskOf(to)?.path;
+  transfer(paths, to, keys.shiftKey ? false : keys.ctrlKey || keys.altKey || !sameDisk);
+}
+
+/* ---------- drag to and from other programs ---------- */
+
+let outgoing = null; // Our own files, while the system drags them.
+
+async function sendOut(paths) {
+  outgoing = paths;
+  handUp(); // The system keeps the release of the button to itself.
+  await dragOut(paths).catch(showError);
+  // The drop into our own window can be told a moment later than the end.
+  setTimeout(() => { if (outgoing === paths) outgoing = null; }, 500);
+}
+
+let incoming = [];
+
+function dragIn({ type, paths, x, y }) {
+  if (type === 'leave') return target.clear();
+  if (paths) incoming = paths.filter(path => !/^[a-z-]{2,}:\//i.test(path)); // Not web addresses.
+  if (isOpen() || !incoming.length) return target.clear();
+  const own = outgoing?.length === incoming.length && outgoing.every(path => incoming.includes(path));
+  let to = dropPlace(x, y, incoming);
+  if (to?.path === TRASH && !own) to = null;
+  target.set(to);
+  if (type !== 'drop') return;
+  target.clear();
+  const folder = to?.path ?? (noFolder() || document.elementFromPoint(x, y)?.closest('#side') ? null : here().path);
+  if (!folder) return;
+  if (own) return folderOf(incoming[0]) !== folder && dropOwn(incoming, folder);
+  transfer(incoming, folder, true);
 }
 
 async function openColumn(grid, item) {
@@ -773,15 +850,6 @@ async function openColumn(grid, item) {
 }
 
 /* ---------- doing things ---------- */
-
-const guard = run => async (...input) => {
-  clearToast(); // Its Undo button would now undo something else.
-  try {
-    return await run(...input);
-  } catch (error) {
-    showError(error);
-  }
-};
 
 const openItem = guard(async item => {
   if (isTrash()) return restore([item]);
@@ -816,18 +884,34 @@ const paint = guard(async (color, on) => {
   loadOther();
 });
 
+function seeShelf(held) {
+  if (held.cut === shelf.cut && held.paths.join('\n') === shelf.paths.join('\n')) return;
+  shelf = held;
+  for (const grid of [...grids, ...other?.grids ?? []]) grid.refresh();
+}
+
+/** Other programs change the clipboard too. */
+const checkShelf = async () => seeShelf(await clipboard.read().catch(() => shelf));
+
 function toClipboard(cut) {
   const paths = selected().map(i => i.path);
   if (!paths.length || isTrash()) return;
-  clipboard = { paths, cut };
-  for (const grid of grids) grid.refresh();
+  seeShelf({ paths, cut });
+  clipboard.write({ paths, cut }).catch(showError);
 }
 
-function paste() {
-  if (!clipboard.paths.length || noFolder()) return;
-  transfer(clipboard.paths, here().path, !clipboard.cut);
-  if (clipboard.cut) clipboard = { paths: [], cut: false };
-}
+const paste = guard(async () => {
+  if (noFolder()) return;
+  const to = here().path;
+  await checkShelf();
+  const { paths, cut } = shelf;
+  if (!paths.length) return;
+  if (cut) {
+    seeShelf({ paths: [], cut: false });
+    await clipboard.write(shelf);
+  }
+  transfer(paths, to, !cut);
+});
 
 const trash = guard(async (paths = selected().map(i => i.path)) => {
   if (!paths.length) return;
@@ -1000,13 +1084,13 @@ function showPalette() {
   const commands = [
     ['newFolder', newFolder], ['newTab', () => openTab(here().path)], ['backup', openBackups],
     ['space', () => openSpace(folder)], ['leftovers', () => openLeftovers(folder)], ['twins', () => openTwins(folder)],
-    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['two', toggleTwo], ['terminal', guard(() => call('terminal', { path: folder }))],
+    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['two', toggleTwo], ['git', () => openGit(folder)], ['about', openAbout], ['terminal', guard(() => call('terminal', { path: folder }))],
     ['trash', () => go(TRASH)], ['showHidden', toggleHidden], ['undo', undo],
     ['tiles', () => setView('tiles')], ['list', () => setView('list')], ['cols', () => setView('cols')],
     ['light', () => setTheme('light')], ['dark', () => setTheme('dark')], ['auto', () => setTheme('auto')], ['language', switchLanguage],
   ].map(([name, run]) => ({ label: t(name), run }));
-  const disks = allDisks().filter(d => d.path).map(d => ({ label: d.path === '/' ? t('root') : d.name, hint: d.path, icon: 'disk', run: () => go(d.path) }));
-  const visited = recent.filter(p => p !== here().path).map(p => ({ label: p.split('/').pop() || t('root'), hint: p, icon: 'plus', run: () => go(p) }));
+  const disks = allDisks().filter(d => d.path).map(d => ({ label: diskName(d), hint: d.path, icon: 'disk', run: () => go(d.path) }));
+  const visited = recent.filter(p => p !== here().path).map(p => ({ label: baseName(p) || t('root'), hint: p, icon: 'plus', run: () => go(p) }));
   openPalette([...visited.slice(0, 5), ...commands, ...disks, ...visited.slice(5)], home, go);
 }
 
@@ -1050,39 +1134,39 @@ function contextMenu(event, grid) {
   let entries;
   if (isTrash()) {
     entries = item
-      ? [{ label: t('restore'), run: () => restore(selected()) }, null, { label: t('deleteNow'), run: () => purge(selected()) }]
-      : [{ label: t('emptyTrash'), run: emptyTrash, off: !here().data.items.length }];
+      ? [{ icon: 'undo', label: t('restore'), run: () => restore(selected()) }, null, { icon: 'trash', label: t('deleteNow'), run: () => purge(selected()) }]
+      : [{ icon: 'trash', label: t('emptyTrash'), run: emptyTrash, off: !here().data.items.length }];
   } else if (item) {
     entries = [
-      { label: t('open'), run: () => openItem(item), keys: 'Enter', off: many },
-      item.kind === 'dir' && { label: t('openTab'), run: () => openTab(item.path), off: many },
-      { label: t('look'), run: () => look(item), keys: 'Space' },
-      { label: t('info'), run: () => look(item, true), keys: key('Ctrl+I') },
-      item.kind === 'dir' && { label: t('b-this'), run: () => newBackup(item.path), off: many },
-      item.kind === 'dir' && { label: t('space'), run: () => openSpace(item.path), off: many },
+      { icon: 'documents', label: t('open'), run: () => openItem(item), keys: 'Enter', off: many },
+      item.kind === 'dir' && { icon: 'tab', label: t('openTab'), run: () => openTab(item.path), off: many },
+      { icon: 'look', label: t('look'), run: () => look(item), keys: 'Space' },
+      { icon: 'info', label: t('info'), run: () => look(item, true), keys: key('Ctrl+I') },
+      item.kind === 'dir' && { icon: 'backup', label: t('b-this'), run: () => newBackup(item.path), off: many },
+      item.kind === 'dir' && { icon: 'space', label: t('space'), run: () => openSpace(item.path), off: many },
       null,
-      { label: t('cut'), run: () => toClipboard(true), keys: key('Ctrl+X') },
-      { label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
-      { label: t('duplicate'), run: () => transfer(selected().map(i => i.path), here().path, true), keys: key('Ctrl+D'), off: !!tab.search || noFolder() },
-      { label: t('copyPath'), run: copyPath, keys: key('Ctrl+Shift+C') },
-      !!other && { label: t('copyOther'), run: () => toOther(true), keys: 'F6' },
-      !!other && { label: t('moveOther'), run: () => toOther(false), keys: 'Shift+F6' },
+      { icon: 'cut', label: t('cut'), run: () => toClipboard(true), keys: key('Ctrl+X') },
+      { icon: 'twins', label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
+      { icon: 'add', label: t('duplicate'), run: () => transfer(selected().map(i => i.path), here().path, true), keys: key('Ctrl+D'), off: !!tab.search || noFolder() },
+      { icon: 'list', label: t('copyPath'), run: copyPath, keys: key('Ctrl+Shift+C') },
+      !!other && { icon: 'two', label: t('copyOther'), run: () => toOther(true), keys: 'F6' },
+      !!other && { icon: 'two', label: t('moveOther'), run: () => toOther(false), keys: 'Shift+F6' },
       null,
-      { label: t('rename'), run: rename, keys: 'F2', off: many },
-      { label: t('toTrash'), run: () => trash(), keys: 'Delete' },
+      { icon: 'pencil', label: t('rename'), run: rename, keys: 'F2', off: many },
+      { icon: 'trash', label: t('toTrash'), run: () => trash(), keys: 'Delete' },
       null,
       { colors: COLORS, on: item.tags ?? [], run: paint },
     ].filter(e => e === null || e);
   } else {
     entries = [
-      { label: t('newFolder'), run: newFolder, keys: key('Ctrl+Shift+N'), off: noFolder() },
-      { label: t('paste'), run: paste, keys: key('Ctrl+V'), off: !clipboard.paths.length || noFolder() },
-      { label: t('undo'), run: undo, keys: key('Ctrl+Z') },
+      { icon: 'plus', label: t('newFolder'), run: newFolder, keys: key('Ctrl+Shift+N'), off: noFolder() },
+      { icon: 'paste', label: t('paste'), run: paste, keys: key('Ctrl+V'), off: !shelf.paths.length || noFolder() },
+      { icon: 'undo', label: t('undo'), run: undo, keys: key('Ctrl+Z') },
       null,
-      { label: t('selectAll'), run: selectAll, keys: key('Ctrl+A') },
-      { label: t('copyPath'), run: copyPath },
-      { label: t('terminal'), run: guard(() => call('terminal', { path: here().path })), off: noFolder() },
-      { label: t('refresh'), run: () => load(), keys: 'F5' },
+      { icon: 'check', label: t('selectAll'), run: selectAll, keys: key('Ctrl+A') },
+      { icon: 'list', label: t('copyPath'), run: copyPath },
+      { icon: 'terminal', label: t('terminal'), run: guard(() => call('terminal', { path: here().path })), off: noFolder() },
+      { icon: 'refresh', label: t('refresh'), run: () => load(), keys: 'F5' },
     ];
   }
   menu(event.clientX, event.clientY, entries);
@@ -1090,23 +1174,25 @@ function contextMenu(event, grid) {
 
 function optionsMenu(button) {
   const box = button.getBoundingClientRect();
-  const tick = on => (on ? '✓' : '');
-  const theme = value => ({ label: t(value), keys: tick(settings.theme === value), run: () => setTheme(value) });
+  const theme = (value, icon) => ({ icon, label: t(value), on: settings.theme === value, run: () => setTheme(value) });
   menu(document.documentElement.dir === 'rtl' ? box.right : box.left, box.bottom + 4, [
-    { label: t('showHidden'), keys: tick(settings.hidden), run: toggleHidden },
-    { label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
-    { label: t('two'), keys: tick(other) || 'F3', run: toggleTwo },
-    { label: t('undo'), keys: key('Ctrl+Z'), run: undo },
-    { label: t('palette'), keys: key('Ctrl+K'), run: showPalette },
+    { icon: 'eye', label: t('showHidden'), on: settings.hidden, keys: key('Ctrl+H'), run: toggleHidden },
+    { icon: 'tab', label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
+    { icon: 'two', label: t('two'), on: !!other, keys: 'F3', run: toggleTwo },
+    { icon: 'undo', label: t('undo'), keys: key('Ctrl+Z'), run: undo },
+    { icon: 'find', label: t('palette'), keys: key('Ctrl+K'), run: showPalette },
     null,
-    { label: t('connect-server'), run: connectServer },
-    { label: t('backup'), run: openBackups },
-    { label: t('space'), run: () => openSpace(here().path), off: noFolder() },
-    { label: t('leftovers'), run: () => openLeftovers(here().path), off: noFolder() },
-    { label: t('twins'), run: () => openTwins(here().path), off: noFolder() },
-    { label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: noFolder() || !diskOf(here().path)?.device },
-    null, theme('auto'), theme('light'), theme('dark'), null,
-    { label: t('language'), run: switchLanguage },
+    { icon: 'server', label: t('connect-server'), run: connectServer },
+    { icon: 'backup', label: t('backup'), run: openBackups },
+    { icon: 'space', label: t('space'), run: () => openSpace(here().path), off: noFolder() },
+    { icon: 'broom', label: t('leftovers'), run: () => openLeftovers(here().path), off: noFolder() },
+    { icon: 'twins', label: t('twins'), run: () => openTwins(here().path), off: noFolder() },
+    { icon: 'branch', label: t('git'), run: () => openGit(here().path), off: noFolder() },
+    { icon: 'pulse', label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: noFolder() || !diskOf(here().path)?.device },
+    null, theme('auto', 'desktop'), theme('light', 'light'), theme('dark', 'dark'), null,
+    { icon: 'branch', label: t('g-marks'), on: settings.git !== false, run: () => toggleGit(noFolder() ? null : here().path) },
+    { icon: 'language', label: t('language'), run: switchLanguage },
+    { icon: 'info', label: t('about'), run: openAbout },
   ]);
 }
 
@@ -1149,6 +1235,11 @@ const COMMANDS = {
 function onKey(event) {
   const inField = /^(INPUT|TEXTAREA)$/.test(event.target.tagName);
   if (event.key === 'Escape' && closeLayer()) return event.preventDefault();
+  if (event.target.closest('#panel') && !isOpen()) {
+    if (event.key === 'Escape') { event.preventDefault(); hidePanel(); }
+    if (command(event) && event.code === 'KeyK') { event.preventDefault(); showPalette(); }
+    return;
+  }
   if (isOpen() && !isLooking()) return;
   if (inField) {
     if (command(event) && event.code === 'KeyF') event.preventDefault();
@@ -1288,19 +1379,34 @@ async function start() {
   applyTheme();
   matchMedia('(prefers-color-scheme:dark)').addEventListener('change', applyTheme);
   drawLights();
+  startPanel(settings, save);
+  startGit(settings, save, {
+    redraw: () => { drawStatus(); for (const grid of grids) grid.refresh(); },
+    changed: () => load({ quiet: true }),
+    show: showInFolder,
+  });
   await onEvent(backendEvent);
   const info = await call('start');
   platform = info.platform;
+  startAbout(info.version, settings, save);
+  setPlatform(platform);
   document.documentElement.classList.toggle('native', mac());
   document.documentElement.classList.toggle('framed', platform !== 'linux');
   setPlaces(info.places);
   home = info.places.find(p => p.kind === 'home')?.path ?? '/';
   setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });
-  setToolActions({ go, undo, changed: () => load({ quiet: true }), show: async path => { await go(path.split('/').slice(0, -1).join('/') || '/'); select([path], path); } });
+  setToolActions({ go, undo, changed: () => load({ quiet: true }), show: showInFolder });
   setBackupActions({ go, disks: allDisks, home: () => home });
   await refreshDisks();
   addEventListener('keydown', onKey);
   watchHand();
+  addEventListener('focus', checkShelf);
+  checkShelf();
+  await onDragIn(dragIn);
+  // Without this the page would open what is dropped on it.
+  for (const type of ['dragover', 'drop']) {
+    addEventListener(type, e => { if (e.target.tagName !== 'INPUT') e.preventDefault(); });
+  }
   addEventListener('contextmenu', e => { if (!/^(INPUT|TEXTAREA|PRE)$/.test(e.target.tagName)) e.preventDefault(); });
   // Side buttons of the mouse.
   addEventListener('mouseup', e => { if (e.button === 3) travel(-1); if (e.button === 4) travel(1); });
