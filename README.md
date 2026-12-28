@@ -1,121 +1,164 @@
+<div align="center">
+
+<img src="app/src-tauri/icons/128x128@2x.png" width="112" alt="">
+
 # Pro File
 
-فایل‌منیجری با ظاهر مک برای لینوکس، ویندوز و مک. تا الان این‌ها ساخته شده‌اند:
+**A file manager with the look of a Mac, for Linux, Windows and macOS.**<br>
+It backs up your projects by your own rules and watches the health of your disks.
 
-- **پنجرهٔ برنامه** (`pro-file`): مرور فایل‌ها، کپی، انتقال، سطل زباله، پیش‌نمایش و جستجو
-- **سلامت دیسک**: وضعیت سخت‌افزار، اسکن سطح، نجات فایل‌ها و تعمیر (فعلاً فقط لینوکس)
-- **دو پنل، برچسب رنگی و سرور**: کپی بین دو پوشهٔ کنار هم، پیدا کردن فایل‌ها با رنگ، و وصل شدن به SMB و SFTP
-- **ابزارها**: نقشهٔ حجم، آزاد کردن فضا، فایل‌های تکراری، پالت فرمان و وضعیت گیت پروژه‌ها
-- **بکاپ با قوانین خودت**، در پنجره و در خط فرمان (`pro-file-cli`)
+[![Release](https://img.shields.io/github/v/release/reza-hashemian/pro_file?label=release&color=2f7fe8)](https://github.com/reza-hashemian/pro_file/releases/latest)
+![Systems](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-555)
+![Made with Rust](https://img.shields.io/badge/made%20with-Rust%20%2B%20Tauri-b7410e)
 
-## پنجره
+**English** | [فارسی](README.fa.md)
 
-```sh
-cargo build --release -p pro-file-app    # target/release/pro-file
-pro-file /path/to/folder             # بدون مسیر، پوشهٔ خانه باز می‌شود
-```
+[**Download**](https://github.com/reza-hashemian/pro_file/releases/latest)
 
-| کلید | کار |
+<img src="docs/en/home.webp" width="860" alt="The home folder in Pro File, with colour tags, disks and a server in the sidebar">
+
+</div>
+
+## Why another file manager?
+
+Copying a folder full of projects is slow and wasteful: gigabytes of `node_modules`, `target` and `venv` that any tool can build again, links that run in circles, and names that Windows refuses. Pro File knows the difference between your work and what can be rebuilt. It shows what it is going to copy, what it leaves out and why, and only then starts.
+
+## Backups by your own rules
+
+<img src="docs/en/backup.webp" width="860" alt="A backup plan that lists what is left out, with the reason for each folder">
+
+- **You see the plan first.** Every folder that is left out comes with its reason.
+- **It understands projects.** `.gitignore` is respected, and Node, Rust and Python build folders are recognised.
+- **Nothing unique gets lost silently.** If an ignore file hides something no tool can rebuild, such as a local database, it asks first.
+- **Only changes are copied.** Moved and renamed files are moved in the backup too, not copied again.
+- **Old versions stay for a while.** What you delete goes to an archive for 30 days.
+- **Secrets can be encrypted.** `.env` files and keys are stored in the open [age](https://age-encryption.org) format.
+- **It can be checked.** One click compares the whole backup with its recorded hashes.
+
+## Two panes, tabs and colour tags
+
+<img src="docs/en/panes.webp" width="860" alt="Two folders side by side in the dark theme, with Git marks on projects">
+
+- Icons, list and columns, with a quick preview on the space bar
+- Two folders side by side with `F3`; copy across with `F6`
+- Colour tags that stay on a file when it is renamed or moved
+- Undo for copying, moving, renaming and the trash
+- Marks on Git projects with changes that are not committed or not pushed
+- SMB and SFTP servers in the sidebar
+- Light and dark, English and Persian, with full right-to-left layout
+
+## See what fills the disk
+
+<img src="docs/en/space.webp" width="860" alt="A map of a folder in which every box is as large as its size">
+
+The map shows where the space went. Two more tools help to get it back: one finds build folders of old projects, the other finds duplicate files by their content. Neither removes anything without asking.
+
+## Disk health and repair
+
+<img src="docs/en/health.webp" width="860" alt="The health page of a disk with findings in plain words">
+
+Hardware warnings in plain words, a surface scan, rescue of files from a failing disk, and repair. The exact command is always shown before a repair, and repair stays locked while a failing disk still holds files that should be rescued first. *Linux only for now.*
+
+## Everything from the keyboard
+
+<img src="docs/en/palette.webp" width="860" alt="The command palette finds commands and folders by name">
+
+| Keys | |
 |---|---|
-| `Enter`، `Backspace` | باز کردن، پوشهٔ بالاتر |
-| `Space`، `Ctrl+I` | پیش‌نمایش سریع، اطلاعات |
-| `F2`، `Delete`، `Shift+Delete` | تغییر نام، سطل زباله، حذف همیشگی |
-| `Ctrl+C`، `Ctrl+X`، `Ctrl+V`، `Ctrl+D` | کپی، برش، چسباندن، نسخهٔ دوم |
-| `Ctrl+Z` | برگرداندن آخرین کار |
-| `Ctrl+1`، `Ctrl+2`، `Ctrl+3` | آیکون، فهرست، ستونی |
-| `Ctrl+T`، `Ctrl+W`، `Ctrl+Tab` | تب تازه، بستن تب، تب بعدی |
-| `F3`، `Tab` | دو پنل کنار هم، رفتن به پنل دیگر |
-| `F6`، `Shift+F6` | کپی و انتقال به پنل دیگر |
-| `Ctrl+F`، `Ctrl+L`، `Ctrl+H` | جستجو، نوشتن مسیر، فایل‌های پنهان |
-| `Ctrl+K` | پالت فرمان: هر پوشه یا دستور با نوشتن اسمش |
+| `Ctrl+K` | Command palette: any folder or command by its name |
+| `Space`, `Ctrl+I` | Quick preview, details |
+| `F3`, `Tab` | Two panes, go to the other one |
+| `F6`, `Shift+F6` | Copy or move to the other pane |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Icons, list, columns |
+| `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` | New tab, close tab, next tab |
+| `Ctrl+F`, `Ctrl+L`, `Ctrl+H` | Search, type a path, hidden files |
+| `F2`, `Delete`, `Ctrl+Z` | Rename, trash, undo |
 
-کشیدن فایل روی همان دیسک منتقلش می‌کند و روی دیسک دیگر کپی. `Ctrl` همیشه کپی و `Shift` همیشه انتقال است.
+On a Mac, use `⌘` in place of `Ctrl`.
 
-**برچسب رنگی** در منوی راست‌کلیک است. رنگ روی خود فایل نوشته می‌شود و با تغییر نام و جابه‌جایی همراهش می‌ماند؛ دایره‌های رنگی نوار کناری همهٔ فایل‌های هر رنگ را نشان می‌دهند. دیسک‌هایی مثل FAT برچسب را نگه نمی‌دارند.
+## Install
 
-**وصل شدن به سرور** با دکمهٔ + کنار «دیسک‌ها» است. رمز ذخیره نمی‌شود و اثر انگشت سرور ناشناس اول نشان داده می‌شود.
+Get the file for your system from the [latest release](https://github.com/reza-hashemian/pro_file/releases/latest):
 
-| سیستم | SMB | SFTP |
-|---|---|---|
-| لینوکس (با GVfs) | دارد | دارد |
-| مک | در Finder باز می‌شود | هنوز نه |
-| ویندوز | با حسابی که ویندوز می‌شناسد | هنوز نه |
+| System | File |
+|---|---|
+| Windows | `-setup.exe` or `.msi` |
+| macOS (Intel and Apple) | `.dmg` |
+| Debian, Ubuntu | `.deb` |
+| Fedora, openSUSE | `.rpm` |
+| Other Linux | `.AppImage` |
 
-ابزارها در منوی گزینه‌ها هستند:
+The app is not signed, so Windows and macOS warn the first time. On Windows choose *More info*, then *Run anyway*. On macOS open *System Settings*, *Privacy & Security*, *Open Anyway*. The macOS file sometimes arrives a little later than the others.
 
-- **چه چیزی جا گرفته**: خانه‌ها به اندازهٔ حجم‌اند و پوشه‌ها با کلیک باز می‌شوند.
-- **آزاد کردن فضا**: `node_modules`، `target`، `venv` و مانند آن را پیدا می‌کند و با تأیید تو برای همیشه پاک می‌کند. اگر پروژهٔ پایتون فهرست کتابخانه نداشته باشد، اول `requirements.txt` ساخته می‌شود.
-- **فایل‌های تکراری**: محتوا بایت به بایت با هش مقایسه می‌شود. چیزی خودکار پاک نمی‌شود و از هر گروه یکی می‌ماند.
-- **گیت**: نقطهٔ نارنجی یعنی تغییر ثبت‌نشده و نقطهٔ آبی یعنی کامیت ارسال‌نشده. مخزنی که در تنظیماتش اجرای برنامه‌ای را خواسته باشد، خوانده نمی‌شود.
+### What works where
 
-محدودیت‌های فعلی:
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| Files, tabs, two panes, tags | yes | yes | yes |
+| Backups | yes | yes | yes |
+| SMB servers | yes, with GVfs | yes | opens in Finder |
+| SFTP servers | yes, with GVfs | not yet | not yet |
+| Disk health and repair | yes | not yet | not yet |
 
-- کپی و چسباندن بین Pro File و فایل‌منیجرهای دیگر کار نمی‌کند.
-- فیلم داخل پیش‌نمایش پخش نمی‌شود و با برنامهٔ خودش باز می‌شود.
-- روی مک، برگرداندن از سطل زباله باید از خود سیستم انجام شود.
+> [!NOTE]
+> This is an early version, tested mostly on Linux. Try it on files you have a copy of.
 
-## بکاپ
+Known limits: files cannot be copied and pasted between Pro File and other file managers, videos open in their own app rather than in the preview, and on macOS things are put back from the trash in Finder.
 
-در پنجره روی یک پوشه راست‌کلیک کن و «بکاپ این پوشه» را بزن، یا از منوی گزینه‌ها فایل قوانین خودت را بده. اول می‌بینی چه چیزی کپی می‌شود، چه چیزی نه و چرا؛ بعد از تأیید شروع می‌شود. فایل‌های قوانین در `~/.config/pro-file/backups` هستند و خط فرمان هم همان‌ها را می‌خواند:
+## Backups in the terminal
+
+`pro-file-cli` uses the same rules as the window.
 
 ```sh
-cargo build --release                # target/release/pro-file-cli
-
-pro-file-cli sample > rules.toml             # نمونهٔ فایل قوانین؛ source و destination را عوض کن
-pro-file-cli init rules.toml                 # یک بار، برای آماده کردن پوشهٔ مقصد
-pro-file-cli plan rules.toml                 # فقط نشان می‌دهد چه می‌شود
-pro-file-cli sync rules.toml                 # نقشه را نشان می‌دهد، می‌پرسد، بعد اجرا می‌کند
-pro-file-cli explain rules.toml app/.env     # کدام قانون دربارهٔ این فایل تصمیم می‌گیرد
-pro-file-cli encrypt rules.toml              # رمز می‌گذارد و .env و کلیدها را رمزشده ذخیره می‌کند
-pro-file-cli verify  /path/to/backup         # کل بکاپ را با هش‌ها مقایسه می‌کند
-pro-file-cli restore /path/to/backup new-dir # پروژه را در پوشه‌ای خالی برمی‌گرداند
+pro-file-cli sample > rules.toml             # a commented example; set source and destination
+pro-file-cli init rules.toml                 # once, prepares the destination
+pro-file-cli plan rules.toml                 # only shows what would happen
+pro-file-cli sync rules.toml                 # shows the plan, asks, then runs
+pro-file-cli explain rules.toml app/.env     # which rule decides about this file
+pro-file-cli encrypt rules.toml              # sets a password for .env files and keys
+pro-file-cli verify  /path/to/backup         # compares the whole backup with its hashes
+pro-file-cli restore /path/to/backup new-dir # rebuilds the folder in an empty place
 ```
 
-چند چیز که موتور خودش حواسش هست:
+Exit codes: `0` complete, `1` stopped, `2` finished, but some files need a look.
 
-- پوشه یا فایلی که فقط اسم یا جایش عوض شده، در بکاپ هم جابه‌جا می‌شود و دوباره کپی نمی‌شود.
-- اگر gitignore چیزی را کنار بگذارد که ابزاری نمی‌سازد (دیتابیس محلی، کلید)، قبل از شروع می‌پرسد و جواب را در `always_keep` یا `not_needed` می‌نویسد.
-- فهرست کتابخانه‌های محیط پایتونی که `requirements.txt` ندارد همراه بکاپ ذخیره می‌شود و موقع بازگردانی کنار پروژه می‌آید.
-- بعد از بازگردانی، دستورهای نصب هر پروژه را نشان می‌دهد. خودش اجرایشان نمی‌کند.
+> [!WARNING]
+> If you lose the password of an encrypted backup, nothing can open those files. Keep the folder `.backup-state` as well: the key is inside. Names, sizes and dates are not hidden.
 
-### رمزگذاری
-
-از فهرست بکاپ‌ها «رمزگذاری» را بزن. فایل‌هایی مثل `.env` و کلیدها در مقصد با قالب استاندارد [age](https://age-encryption.org) رمز می‌شوند، نسخه‌های قدیمی‌شان هم. بکاپ گرفتن رمز نمی‌خواهد، فقط برگرداندن. بدون Pro File هم باز می‌شوند (age نسخهٔ ۱٫۳ به بعد):
+Encrypted files should also open without Pro File, using age 1.3 or newer:
 
 ```sh
 age -d -i /path/to/backup/.backup-state/key.age /path/to/backup/app/.env
 ```
 
-- **اگر رمز را گم کنی، هیچ راهی برای باز کردن این فایل‌ها نیست.** پوشهٔ `.backup-state` را هم پاک نکن؛ کلید داخل آن است.
-- اسم، اندازه و زمان فایل‌ها پنهان نمی‌شود.
-- تغییر این فایل‌ها از روی اندازه و زمان فهمیده می‌شود، نه محتوا.
+## Build it yourself
 
-کد خروج: `0` کامل، `1` متوقف شد، `2` تمام شد ولی چند فایل نیاز به بررسی دارد.
+You need a current stable [Rust](https://rustup.rs) and the [system libraries of Tauri](https://tauri.app/start/prerequisites/).
 
-## آزمون‌ها
+```sh
+cargo build --release -p pro-file-app --features tauri/custom-protocol   # target/release/pro-file
+cargo build --release -p pro-file-cli                                    # target/release/pro-file-cli
+```
+
+All logic is in Rust; the window is plain JavaScript without a framework.
+
+| Folder | |
+|---|---|
+| `crates/rules` | Which file is copied and why |
+| `crates/sync` | Backup, restore, encryption |
+| `crates/files` | Everything the window does with files |
+| `crates/disk` | Health, scan, rescue, repair |
+| `crates/cli` | The terminal program |
+| `app` | The window |
+
+### Tests
 
 ```sh
 cargo test
-PRO_FILE_TEST_DIR=/media/disk/tmp cargo test   # همان آزمون‌ها روی یک دیسک دیگر
 
-# پنجره، با موس و صفحه‌کلید واقعی در Chrome بدون پنجره (به node 22 و ImageMagick نیاز دارد)
+# The window, with real mouse and keyboard events in headless Chrome (needs node 22 and ImageMagick)
 cargo build -p pro-file-files --example bridge
 node app/tests/ui.mjs target/debug/examples/bridge /an/empty/folder
-
-# سلامت و تعمیر، روی دیسک‌های مجازی. به میزکار لینوکس با UDisks نیاز دارد
-cargo test -p pro-file-disk -- --ignored --test-threads=1
 ```
 
-## ساخت نصب‌کننده‌ها
-
-گیت‌هاب با هر تغییر خودش می‌سازدشان. در تب Actions، آخرین اجرای **Build** را باز کن؛ فایل‌ها پایین همان صفحه‌اند:
-
-| سیستم | فایل |
-|---|---|
-| لینوکس | `.deb`، `.rpm`، `.AppImage` |
-| ویندوز | `.msi`، `-setup.exe` |
-| مک | `.dmg` برای اینتل و اپل |
-
-اگر برچسبی مثل `v0.1.0` بفرستی، همین فایل‌ها به‌صورت Release هم منتشر می‌شوند.
-
-برنامه امضای رسمی ندارد، پس ویندوز و مک بار اول هشدار می‌دهند. روی مک: System Settings، بخش Privacy & Security، دکمهٔ Open Anyway.
+Found a bug or missing something? [Open an issue](https://github.com/reza-hashemian/pro_file/issues).
