@@ -3,11 +3,12 @@ import { appWindow, call, onEvent } from './backend.js';
 import { Grid } from './grid.js';
 import { glyph } from './icons.js';
 import * as i18n from './i18n.js';
-import { TRASH, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
+import { COLORS, TAG, TRASH, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
 import { openHealth, rescued, scanEvent, setActions } from './health.js';
 import { backupEnded, backupProgress, disksArrived, newBackup, openBackups, setBackupActions } from './backup.js';
 import { lookProgress, openLeftovers, openSpace, openTwins, setToolActions } from './tools.js';
 import { openPalette, paletteFound } from './palette.js';
+import { openServer } from './server.js';
 import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, showProblems, toast } from './dialogs.js';
 
 const { t } = i18n;
@@ -22,7 +23,10 @@ let platform = 'linux';
 const tabs = [];
 let tab; // The one being shown.
 let grids = []; // One, or one per column.
+let otherStale = false; // Changed while something was dragged or typed.
 let live; // The grid that has the keyboard.
+let spot; // Where the shown tab is drawn.
+let other = null; // The second pane: { tab, grids, live, spot }
 let clipboard = { paths: [], cut: false };
 let searchId = 0;
 
@@ -42,8 +46,12 @@ function openTab(path, show = true) {
 
 const here = () => tab.history[tab.at];
 const isTrash = () => here().path === TRASH;
+/** The trash and the tagged files are lists, not folders one can put things in. */
+const isList = path => path === TRASH || path.startsWith(TAG);
+const noFolder = () => isList(here().path);
 
 function showTab(next) {
+  if (other?.tab === next) return changeSide();
   remember();
   tab = next;
   cancelSearch();
@@ -52,6 +60,7 @@ function showTab(next) {
 
 function closeTab(old) {
   if (tabs.length === 1) return appWindow.close();
+  if (other && (old === other.tab || old === tab)) toggleTwo();
   const i = tabs.indexOf(old);
   tabs.splice(i, 1);
   if (old === tab) {
@@ -125,10 +134,20 @@ function watchHand() {
 const handUp = () => (held && !$('#ghost') ? new Promise(done => { letGo.push(done); }) : null);
 
 async function read(path) {
+  if (path.startsWith(TAG)) {
+    const color = path.slice(TAG.length);
+    return { path, crumbs: [{ name: t(`tag-${color}`), path }], items: await call('tagged', { color }), free: null };
+  }
   if (path !== TRASH) return call('list', { path });
   const list = await call('trash_list');
   const items = list.map(i => ({ path: i.id, name: i.name, kind: 'file', link: null, size: null, time: i.time, hidden: false, from: i.from }));
   return { path: TRASH, crumbs: [{ name: t('trash'), path: TRASH }], items, free: null };
+}
+
+/** A load that is not the newest any more. If its folder is now on the quiet side, it is read there. */
+function overtaken(by) {
+  if (by === other?.tab) loadOther();
+  return latest;
 }
 
 async function loadNow({ quiet = false } = {}) {
@@ -138,14 +157,14 @@ async function loadNow({ quiet = false } = {}) {
   try {
     const data = await read(state.path);
     await handUp();
-    if (mine !== loading || wanted !== tab) return latest;
+    if (mine !== loading || wanted !== tab) return overtaken(wanted);
     // Typing a name is never cut off, not even by a reload that was asked for.
     if (busy() && (quiet || (state.data && $('.rename')))) return reloadSoon();
     state.data = data;
-    if (tab.view === 'cols' && !isTrash()) await loadColumns();
-    if (mine !== loading || wanted !== tab) return latest;
+    if (tab.view === 'cols' && !noFolder()) await loadColumns();
+    if (mine !== loading || wanted !== tab) return overtaken(wanted);
   } catch (error) {
-    if (mine !== loading) return latest;
+    if (mine !== loading) return overtaken(wanted);
     // A folder that vanished while we looked at it: show the closest one left.
     if (error.code === 'not-found' && parentOf(state.data)) {
       tab.history[tab.at] = newState(parentOf(state.data));
@@ -162,22 +181,25 @@ async function loadNow({ quiet = false } = {}) {
   readGit(state, quiet);
 }
 
+/** The folders a tab shows right now. */
+const shownIn = one => (one.view === 'cols' && one.columns.length ? one.columns.map(c => c.path) : [one.history[one.at].path]);
+
 function watch() {
-  const paths = new Set(tab.view === 'cols' ? tab.columns.map(c => c.path) : [here().path]);
-  paths.delete(TRASH);
+  const paths = new Set([tab, other?.tab].filter(Boolean).flatMap(shownIn));
+  for (const path of paths) if (isList(path)) paths.delete(path);
   call('watch', { paths: [...paths] }).catch(() => {});
 }
 
 /** Column view: every folder from the first column down to the current one. */
-async function loadColumns() {
-  const crumbs = here().data.crumbs;
-  const first = tab.columns[0]?.path;
-  let start = crumbs.findIndex(c => c.path === first);
-  if (start < 0) start = Math.max(0, crumbs.length - 2);
-  tab.columns = await Promise.all(crumbs.slice(start).map(async (crumb, i, all) => ({
+async function loadColumns(own = tab) {
+  const { data } = own.history[own.at];
+  const first = own.columns[0]?.path;
+  let start = data.crumbs.findIndex(c => c.path === first);
+  if (start < 0) start = Math.max(0, data.crumbs.length - 2);
+  own.columns = await Promise.all(data.crumbs.slice(start).map(async (crumb, i, all) => ({
     path: crumb.path,
     next: all[i + 1]?.path,
-    data: i === all.length - 1 ? here().data : await call('list', { path: crumb.path }),
+    data: i === all.length - 1 ? data : await call('list', { path: crumb.path }),
   })));
 }
 
@@ -198,11 +220,15 @@ function visible(items) {
   return shown.sort((a, b) => (b.kind === 'dir') - (a.kind === 'dir'));
 }
 
-const host = {
-  isSelected: item => here().selection.has(item.path) || tab.columns.some(c => tab.view === 'cols' && c.next === item.path),
-  isCut: item => clipboard.cut && clipboard.paths.includes(item.path),
-  thumbs: () => !isTrash(),
-  badge: item => gitBadge(here().git?.[item.path]),
+/** What a grid asks about its files. Each belongs to one tab, shown on either side. */
+const hostOf = own => {
+  const state = () => own.history[own.at];
+  return {
+    isSelected: item => state().selection.has(item.path) || (own.view === 'cols' && own.columns.some(c => c.next === item.path)),
+    isCut: item => clipboard.cut && clipboard.paths.includes(item.path),
+    thumbs: () => state().path !== TRASH,
+    badge: item => gitBadge(state().git?.[item.path]),
+  };
 };
 
 function gitBadge(state) {
@@ -216,7 +242,7 @@ function gitBadge(state) {
 
 /** Asks Git after the folder is shown, and not again for every small change. */
 async function readGit(state, quiet) {
-  if (isTrash() || (quiet && performance.now() - (state.gitAt ?? -1e9) < 5000)) return;
+  if (noFolder() || (quiet && performance.now() - (state.gitAt ?? -1e9) < 5000)) return;
   state.gitAt = performance.now();
   const found = await call('look_git', { path: state.path }).catch(() => null);
   if (!found) return;
@@ -225,6 +251,7 @@ async function readGit(state, quiet) {
 }
 
 function draw() {
+  if (other) markSides();
   drawBar();
   drawTabs();
   redrawSidebar();
@@ -232,7 +259,13 @@ function draw() {
   drawStatus();
 }
 
-const redrawSidebar = () => drawSidebar(here().path, { go, redraw: redrawSidebar, health: openHealth, more: diskMenu });
+const redrawSidebar = () => drawSidebar(here().path, { go, redraw: redrawSidebar, health: openHealth, more: diskMenu, connect: connectServer });
+
+const connectServer = () => openServer(async path => {
+  await refreshDisks();
+  if (path) go(path);
+  else redrawSidebar();
+});
 
 function diskMenu(event, disk, eject) {
   event.preventDefault();
@@ -248,12 +281,135 @@ function diskMenu(event, disk, eject) {
 /** The root of a disk has no name of its own. */
 const crumbName = crumb => (crumb.path === '/' ? t('root') : crumb.name);
 
+/* ---------- two panes ---------- */
+
+let quietDraw = false;
+
+/** Trades the two sides, so that everything else works on the other one. */
+function trade() {
+  const mine = { tab, grids, live, spot };
+  ({ tab, grids, live, spot } = other);
+  other = mine;
+}
+
+function drawOther() {
+  if (!other?.tab.history[other.tab.at].data) return;
+  trade();
+  if (live) here().scroll = live.scroller.scrollTop;
+  quietDraw = true;
+  try {
+    drawContent();
+  } finally {
+    quietDraw = false;
+    trade();
+  }
+}
+
+/** Reads the other side again, without taking the keyboard to it. */
+async function loadOther() {
+  const side = other?.tab;
+  if (!side) return;
+  const state = side.history[side.at];
+  try {
+    const data = await read(state.path);
+    if (side !== other?.tab || state !== side.history[side.at]) return;
+    if (busy()) {
+      otherStale = true;
+      return reloadSoon();
+    }
+    state.data = data;
+    if (side.view === 'cols' && !isList(state.path)) await loadColumns(side);
+    if (side !== other?.tab) return;
+    const known = new Set(data.items.map(i => i.path));
+    if (side.view !== 'cols') state.selection = new Set([...state.selection].filter(p => known.has(p)));
+  } catch (error) {
+    // It vanished, or its disk did: show something that exists.
+    if (side !== other?.tab) return;
+    if (state.path === home) return showError(error);
+    side.history = [newState(home)];
+    side.at = 0;
+    side.columns = [];
+    return loadOther();
+  }
+  markSides();
+  drawTabs();
+  drawOther();
+}
+
+/** The keyboard, the bar and every command go to the other side. */
+function changeSide() {
+  if (!other) return;
+  remember();
+  clearTimeout(searchTimer);
+  const unfinished = !here().data || (tab.search && !tab.search.done);
+  if (unfinished) cancelSearch(); // Its results would arrive on the wrong side.
+  trade();
+  other.spot.classList.remove('live');
+  spot.classList.add('live');
+  markSides();
+  loading++; // A load that is still running was for the other side,
+  latest = null; // and must not wait for itself.
+  watch();
+  if (!here().data || (tab.view === 'cols' && !tab.columns.length)) load();
+  else {
+    drawBar();
+    drawTabs();
+    redrawSidebar();
+    drawStatus();
+    live?.scroller.focus();
+    readGit(here(), true);
+  }
+  if (unfinished) loadOther();
+}
+
+/** Files dropped on the empty part of the other side go to its folder. */
+function markSides() {
+  delete spot.dataset.drop;
+  const { path } = other.tab.history[other.tab.at];
+  if (isList(path)) delete other.spot.dataset.drop;
+  else other.spot.dataset.drop = path;
+}
+
+function toggleTwo() {
+  const content = $('#content');
+  remember();
+  if (other) {
+    for (const grid of other.grids) grid.destroy();
+    other = null;
+    spot = content;
+    content.classList.remove('two');
+  } else {
+    const next = tabs[tabs.indexOf(tab) + 1] ?? tabs.find(one => one !== tab);
+    if (!next) openTab(noFolder() ? home : here().path, false);
+    const sides = [el('section.side.live'), el('section.side')];
+    for (const side of sides) side.addEventListener('pointerdown', () => { if (other?.spot === side) changeSide(); }, true);
+    content.classList.remove('live');
+    content.classList.add('two');
+    content.replaceChildren(...sides);
+    other = { tab: next ?? tabs.at(-1), grids: [], live: null, spot: sides[1] };
+    spot = sides[0];
+    loadOther();
+  }
+  settings.two = !!other;
+  save();
+  watch();
+  // Otherwise the load that is running draws it.
+  if (here().data) draw();
+}
+
+/** To the folder on the other side. */
+function toOther(copy) {
+  const to = other?.tab.history[other.tab.at].path;
+  const paths = selected().map(i => i.path);
+  if (to && paths.length && !isList(to) && !isTrash()) transfer(paths, to, copy);
+}
+
 function drawContent() {
   for (const grid of grids) grid.destroy();
   grids = [];
   const state = here();
-  const columns = tab.view === 'cols' && !tab.search && !isTrash();
-  const content = $('#content');
+  const columns = tab.view === 'cols' && !tab.search && !noFolder();
+  const content = spot;
   if (columns) {
     const strip = el('div.columns');
     for (const column of tab.columns) {
@@ -271,19 +427,19 @@ function drawContent() {
     content.replaceChildren(pane);
     if (!items.length) pane.append(emptyNote());
   }
-  content.classList.toggle('live', true);
+  if (!quietDraw) content.classList.add('live');
   for (const grid of grids) {
     grid.layout();
-    const at = grid.items.findIndex(i => host.isSelected(i));
+    const at = grid.items.findIndex(i => grid.host.isSelected(i));
     if (columns && at >= 0) grid.reveal(at);
   }
   live.scroller.scrollTop = state.scroll;
   live.draw();
-  if (!isOpen() && !/^(INPUT)$/.test(document.activeElement?.tagName)) live.scroller.focus();
+  if (!quietDraw && !isOpen() && !/^(INPUT)$/.test(document.activeElement?.tagName)) live.scroller.focus();
 }
 
 function addGrid(mode, items, path) {
-  const grid = new Grid(mode, host);
+  const grid = new Grid(mode, hostOf(tab));
   grid.path = path;
   grid.setItems(items);
   grid.scroller.addEventListener('pointerdown', e => press(e, grid));
@@ -300,7 +456,7 @@ function addGrid(mode, items, path) {
 
 function emptyNote() {
   if (tab.search) return el('div.empty', {}, tab.search.done ? t('nothingFound') : t('searching', { n: 0 }));
-  return el('div.empty', {}, t(isTrash() ? 'trashEmpty' : 'emptyFolder'));
+  return el('div.empty', {}, t(isTrash() ? 'trashEmpty' : noFolder() ? 'noTagged' : 'emptyFolder'));
 }
 
 function headRow() {
@@ -311,6 +467,7 @@ function headRow() {
       settings.sort = key;
       save();
       drawContent();
+      drawOther();
     } }, t(key), on && glyph('sort'));
   };
   return el('div.head-row', {}, column('name', 'c-name'), column('time', 'c-time'), column('size', 'c-size'), column('kind', 'c-kind'));
@@ -321,8 +478,8 @@ function drawTabs() {
   $('#tabs').replaceChildren(...tabs.map(one => {
     const state = one.history[one.at];
     const name = state.data ? crumbName(state.data.crumbs.at(-1)) : '';
-    return el('div.tab' + (one === tab ? '.on' : ''), {
-      role: 'tab', 'aria-selected': String(one === tab), 'data-tab': tabs.indexOf(one), 'data-drop': state.path === TRASH ? null : state.path,
+    return el('div.tab' + (one === tab ? '.on' : one === other?.tab ? '.beside' : ''), {
+      role: 'tab', 'aria-selected': String(one === tab), 'data-tab': tabs.indexOf(one), 'data-drop': isList(state.path) ? null : state.path,
       onclick: () => one !== tab && showTab(one),
       onauxclick: e => e.button === 1 && closeTab(one),
     }, el('span', { dir: 'auto' }, name), el('button', { title: t('closeTab'), onclick: e => { e.stopPropagation(); closeTab(one); } }, glyph('close')));
@@ -337,10 +494,10 @@ function drawBar() {
   const shown = data.crumbs.slice(-4);
   shown.forEach((crumb, i) => {
     if (i) crumbs.append(glyph('forward', 'flip'));
-    crumbs.append(el('button', { dir: 'auto', title: crumbName(crumb), 'data-drop': crumb.path === TRASH ? null : crumb.path, onclick: () => go(crumb.path) }, crumbName(crumb)));
+    crumbs.append(el('button', { dir: 'auto', title: crumbName(crumb), 'data-drop': isList(crumb.path) ? null : crumb.path, onclick: () => go(crumb.path) }, crumbName(crumb)));
   });
   crumbs.append(el('i', { onclick: editAddress }));
-  const search = el('input.field', { id: 'search', type: 'search', placeholder: t('search'), 'aria-label': t('search'), dir: 'auto', value: tab.search?.text ?? '', disabled: isTrash() });
+  const search = el('input.field', { id: 'search', type: 'search', placeholder: t('search'), 'aria-label': t('search'), dir: 'auto', value: tab.search?.text ?? '', disabled: noFolder() });
   search.addEventListener('input', () => startSearch(search.value));
   search.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.stopPropagation(); search.value = ''; startSearch(''); live.scroller.focus(); }
@@ -354,7 +511,7 @@ function drawBar() {
     tool('forward', t('forward'), () => travel(1), tab.at === tab.history.length - 1, false, true),
     tool('up', t('up'), goUp, !parentOf(data)),
     crumbs, views,
-    isTrash() ? tool('trash', t('emptyTrash'), emptyTrash, !data.items.length) : tool('plus', t('newFolder'), newFolder),
+    isTrash() ? tool('trash', t('emptyTrash'), emptyTrash, !data.items.length) : tool('plus', t('newFolder'), newFolder, noFolder()),
     tool('gear', t('options'), e => optionsMenu(e.currentTarget)),
     search,
   );
@@ -388,7 +545,7 @@ function setView(view) {
 }
 
 function editAddress() {
-  if (isTrash()) return;
+  if (noFolder()) return;
   const input = el('input.field', { id: 'address', value: here().path, spellcheck: false });
   $('#crumbs').replaceWith(input);
   input.select();
@@ -550,7 +707,7 @@ function drag(event, grid, item) {
     const under = document.elementFromPoint(e.clientX, e.clientY);
     const cell = under?.closest('.cell');
     if (cell) {
-      const owner = grids.find(g => g.sheet.contains(cell));
+      const owner = [...grids, ...other?.grids ?? []].find(g => g.sheet.contains(cell));
       const over = owner?.items[cell.dataset.i];
       if (over?.kind === 'dir' && !paths.includes(over.path)) return { node: cell, path: over.path };
     }
@@ -573,7 +730,7 @@ function drag(event, grid, item) {
     target = next;
     next.node.classList.add('drop');
     // Holding over a folder opens it, as on macOS.
-    if (next.path !== TRASH && next.path !== here().path) {
+    if (next.path !== TRASH && next.path !== here().path && !other?.spot.contains(next.node)) {
       spring = setTimeout(() => { release(); go(next.path); }, 1100);
     }
   }, e => {
@@ -642,6 +799,13 @@ const transfer = guard(async (paths, to, copy) => {
   await call('transfer', { paths, to, copy, on_conflict: choice });
 });
 
+/** One colour, on or off, for everything selected. */
+const paint = guard(async (color, on) => {
+  await call('tag', { paths: selected().map(i => i.path), color, on });
+  await load();
+  loadOther();
+});
+
 function toClipboard(cut) {
   const paths = selected().map(i => i.path);
   if (!paths.length || isTrash()) return;
@@ -650,7 +814,7 @@ function toClipboard(cut) {
 }
 
 function paste() {
-  if (!clipboard.paths.length || isTrash()) return;
+  if (!clipboard.paths.length || noFolder()) return;
   transfer(clipboard.paths, here().path, !clipboard.cut);
   if (clipboard.cut) clipboard = { paths: [], cut: false };
 }
@@ -714,7 +878,7 @@ const undo = guard(async () => {
 });
 
 const newFolder = guard(async () => {
-  if (isTrash()) return;
+  if (noFolder()) return;
   const path = await call('new_folder', { path: here().path, name: t('newFolderName') });
   await load();
   select([path]);
@@ -816,17 +980,17 @@ try {
 } catch { /* Nothing remembered. */ }
 
 function noteRecent(path) {
-  if (path === TRASH || path === recent[0]) return;
+  if (isList(path) || path === recent[0]) return;
   recent = [path, ...recent.filter(p => p !== path)].slice(0, 30);
   localStorage.setItem('pro-file-recent', JSON.stringify(recent));
 }
 
 function showPalette() {
-  const folder = isTrash() ? home : here().path;
+  const folder = noFolder() ? home : here().path;
   const commands = [
     ['newFolder', newFolder], ['newTab', () => openTab(here().path)], ['backup', openBackups],
     ['space', () => openSpace(folder)], ['leftovers', () => openLeftovers(folder)], ['twins', () => openTwins(folder)],
-    ['health', () => openHealth(diskOf(folder)?.device)], ['terminal', guard(() => call('terminal', { path: folder }))],
+    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['two', toggleTwo], ['terminal', guard(() => call('terminal', { path: folder }))],
     ['trash', () => go(TRASH)], ['showHidden', toggleHidden], ['undo', undo],
     ['tiles', () => setView('tiles')], ['list', () => setView('list')], ['cols', () => setView('cols')],
     ['light', () => setTheme('light')], ['dark', () => setTheme('dark')], ['auto', () => setTheme('auto')], ['language', switchLanguage],
@@ -848,6 +1012,7 @@ function switchLanguage() {
   i18n.setLanguage(settings.language);
   drawLights();
   load();
+  loadOther();
 }
 
 /** Looks which disks are new since the last time. */
@@ -888,21 +1053,25 @@ function contextMenu(event, grid) {
       null,
       { label: t('cut'), run: () => toClipboard(true), keys: key('Ctrl+X') },
       { label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
-      { label: t('duplicate'), run: () => transfer(selected().map(i => i.path), here().path, true), keys: key('Ctrl+D'), off: !!tab.search },
+      { label: t('duplicate'), run: () => transfer(selected().map(i => i.path), here().path, true), keys: key('Ctrl+D'), off: !!tab.search || noFolder() },
       { label: t('copyPath'), run: copyPath, keys: key('Ctrl+Shift+C') },
+      !!other && { label: t('copyOther'), run: () => toOther(true), keys: 'F6' },
+      !!other && { label: t('moveOther'), run: () => toOther(false), keys: 'Shift+F6' },
       null,
       { label: t('rename'), run: rename, keys: 'F2', off: many },
       { label: t('toTrash'), run: () => trash(), keys: 'Delete' },
-    ].filter(e => e !== false);
+      null,
+      { colors: COLORS, on: item.tags ?? [], run: paint },
+    ].filter(e => e === null || e);
   } else {
     entries = [
-      { label: t('newFolder'), run: newFolder, keys: key('Ctrl+Shift+N') },
-      { label: t('paste'), run: paste, keys: key('Ctrl+V'), off: !clipboard.paths.length },
+      { label: t('newFolder'), run: newFolder, keys: key('Ctrl+Shift+N'), off: noFolder() },
+      { label: t('paste'), run: paste, keys: key('Ctrl+V'), off: !clipboard.paths.length || noFolder() },
       { label: t('undo'), run: undo, keys: key('Ctrl+Z') },
       null,
       { label: t('selectAll'), run: selectAll, keys: key('Ctrl+A') },
       { label: t('copyPath'), run: copyPath },
-      { label: t('terminal'), run: guard(() => call('terminal', { path: here().path })) },
+      { label: t('terminal'), run: guard(() => call('terminal', { path: here().path })), off: noFolder() },
       { label: t('refresh'), run: () => load(), keys: 'F5' },
     ];
   }
@@ -916,14 +1085,16 @@ function optionsMenu(button) {
   menu(document.documentElement.dir === 'rtl' ? box.right : box.left, box.bottom + 4, [
     { label: t('showHidden'), keys: tick(settings.hidden), run: toggleHidden },
     { label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
+    { label: t('two'), keys: tick(other) || 'F3', run: toggleTwo },
     { label: t('undo'), keys: key('Ctrl+Z'), run: undo },
     { label: t('palette'), keys: key('Ctrl+K'), run: showPalette },
     null,
+    { label: t('connect-server'), run: connectServer },
     { label: t('backup'), run: openBackups },
-    { label: t('space'), run: () => openSpace(here().path), off: isTrash() },
-    { label: t('leftovers'), run: () => openLeftovers(here().path), off: isTrash() },
-    { label: t('twins'), run: () => openTwins(here().path), off: isTrash() },
-    { label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: isTrash() || !diskOf(here().path)?.device },
+    { label: t('space'), run: () => openSpace(here().path), off: noFolder() },
+    { label: t('leftovers'), run: () => openLeftovers(here().path), off: noFolder() },
+    { label: t('twins'), run: () => openTwins(here().path), off: noFolder() },
+    { label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: noFolder() || !diskOf(here().path)?.device },
     null, theme('auto'), theme('light'), theme('dark'), null,
     { label: t('language'), run: switchLanguage },
   ]);
@@ -933,6 +1104,7 @@ function toggleHidden() {
   settings.hidden = !settings.hidden;
   save();
   drawContent();
+  drawOther();
   drawStatus();
 }
 
@@ -958,7 +1130,7 @@ const COMMANDS = {
   KeyC: () => toClipboard(false), KeyX: () => toClipboard(true), KeyV: paste, KeyA: selectAll, KeyZ: undo,
   KeyT: () => openTab(here().path), KeyW: () => closeTab(tab), KeyF: () => $('#search').select(), KeyL: editAddress,
   KeyI: () => selected()[0] && look(selected()[0], true), KeyH: toggleHidden, KeyR: () => load(),
-  KeyD: () => !isTrash() && !tab.search && here().selection.size && transfer(selected().map(i => i.path), here().path, true),
+  KeyD: () => !noFolder() && !tab.search && here().selection.size && transfer(selected().map(i => i.path), here().path, true),
   Digit1: () => setView('tiles'), Digit2: () => setView('list'), Digit3: () => setView('cols'),
   Tab: () => showTab(tabs[(tabs.indexOf(tab) + 1) % tabs.length]),
 };
@@ -1019,6 +1191,9 @@ function onKey(event) {
     case 'Backspace': return done(goUp);
     case 'Delete': return done(() => (event.shiftKey ? deleteNow() : trash()));
     case 'F2': return done(rename);
+    case 'F3': return done(toggleTwo);
+    case 'F6': return done(() => toOther(!event.shiftKey));
+    case 'Tab': return other && !event.target.closest('#side,#bar,#tabs') ? done(changeSide) : undefined;
     case 'F5': return done(() => load());
     case 'Escape': return done(() => (tab.search ? (cancelSearch(), drawBar(), drawContent(), drawStatus()) : select([])));
     default: if (event.key.length === 1) done(() => typeAhead(event.key));
@@ -1050,8 +1225,9 @@ function backendEvent(event) {
     drawContent();
     drawStatus();
   } else if (event.type === 'changed') {
-    const shown = tab.view === 'cols' ? tab.columns.map(c => c.path) : [here().path];
-    if (!tab.search && event.paths.some(p => shown.includes(p))) reloadSoon();
+    const hit = one => event.paths.some(p => shownIn(one).includes(p));
+    if (!tab.search && hit(tab)) reloadSoon();
+    if (other && !other.tab.search && hit(other.tab)) loadOther();
   } else if (event.type === 'scan') {
     scanEvent(event);
   } else if (event.type === 'job') {
@@ -1063,6 +1239,7 @@ function backendEvent(event) {
     else if (ended.problems.length) showProblems(ended.problems);
     else if (ended.state === 'cancelled' && !ended.backup) toast(t('cancelled'));
     refreshDisks().then(async () => {
+      loadOther();
       await load();
       const known = new Set(live.items.map(i => i.path));
       const made = ended.created.filter(p => known.has(p));
@@ -1078,6 +1255,8 @@ function reloadSoon() {
     if (busy()) return reloadSoon();
     remember();
     load({ quiet: true });
+    if (otherStale) loadOther();
+    otherStale = false;
   }, 60);
 }
 
@@ -1119,7 +1298,9 @@ async function start() {
   appWindow.onClose(closing);
   watchDisks();
   setInterval(watchDisks, 5000);
+  spot = $('#content');
   openTab(info.first ?? home);
+  if (settings.two) toggleTwo();
   const look = async () => { await refreshHealth(); if (!busy()) redrawSidebar(); };
   look();
   setInterval(look, 30 * 60 * 1000);

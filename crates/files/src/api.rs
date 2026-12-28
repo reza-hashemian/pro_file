@@ -15,7 +15,9 @@ use crate::error::{At, Code, Failure, Result};
 use crate::ops::{self, Control, OnConflict, Transfer, check_name, check_not_inside, rename_new};
 use crate::text::Needle;
 use crate::trashcan::{self, Trashed};
-use crate::{Item, Picture, free_name, list, path_of, places, preview, search, token_of};
+use crate::{
+    Item, Picture, free_name, list, path_of, places, preview, search, server, tags, token_of,
+};
 
 type Send_ = dyn Fn(Value) + Send + Sync;
 
@@ -198,7 +200,30 @@ impl App {
                 "places": places::places(),
                 "first": self.0.first.lock().unwrap().as_deref().map(token_of),
             })),
-            "disks" => answer(places::disks()),
+            "disks" => {
+                let mut disks = places::disks();
+                disks.extend(server::connected());
+                answer(disks)
+            }
+            "connect" => answer(server::connect(&args(input)?)?),
+            "disconnect" => answer(server::disconnect(&path_of(&args::<At1>(input)?.path)?)?),
+            "tag" => {
+                #[derive(Deserialize)]
+                struct Paint {
+                    paths: Vec<String>,
+                    color: String,
+                    on: bool,
+                }
+                let paint: Paint = args(input)?;
+                tags::set(&paint.paths, &paint.color, paint.on)
+            }
+            "tagged" => {
+                #[derive(Deserialize)]
+                struct Color {
+                    color: String,
+                }
+                answer(tags::find(&args::<Color>(input)?.color))
+            }
             "health_all" => self.health_all(),
             "health" => self.health(&args::<Device>(input)?.device),
             "health_check" => self.health_check(&args::<Device>(input)?.device),
@@ -288,6 +313,7 @@ impl App {
 
     fn list(&self, dir: &Path) -> Result<Value> {
         let items = list(dir)?;
+        tags::note(&items);
         let mut crumbs: Vec<Value> = dir
             .ancestors()
             .map(|p| {

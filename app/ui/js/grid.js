@@ -106,14 +106,15 @@ export class Grid {
       pic.append(image);
     }
     const name = el('div.name', { title: item.from ? `${item.from}/${item.name}` : item.name }, item.name);
+    const tags = item.tags?.length && el('span.tags', {}, item.tags.map(color => el(`i.tag.${color}`, { title: t(`tag-${color}`) })));
     const row = Math.floor(i / this.perRow);
     let cell;
     if (this.mode === 'tiles') {
-      cell = el('div.cell.tile', {}, pic, name);
+      cell = el('div.cell.tile', {}, pic, name, tags);
       cell.style.insetInlineStart = `${PAD + (i % this.perRow) * this.step + (this.step - TILE.w) / 2}px`;
       cell.style.width = `${TILE.w}px`;
     } else {
-      cell = el('div.cell.row', {}, el('div.c-name', {}, pic, name));
+      cell = el('div.cell.row', {}, el('div.c-name', {}, pic, name, tags));
       if (this.mode === 'list') {
         cell.append(
           el('div.c-time', {}, date(item.time)),

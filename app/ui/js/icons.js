@@ -16,6 +16,7 @@ const GLYPHS = {
   list: line('M2.5 4h11M2.5 8h11M2.5 12h11'), cols: line('M2 3h12v10H2zM6 3v10M10 3v10'),
   gear: line('M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7') + '<circle cx="10.5" cy="4.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="11.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/>',
   plus: line('M2 4.2A1.2 1.2 0 0 1 3.2 3h2.6l1.5 1.6h5.5A1.2 1.2 0 0 1 14 5.8v6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8zM8 7v4M6 9h4'),
+  add: line('M8 3.5v9M3.5 8h9'), server: line('M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.5M5 11h.5'), two: line('M2 3h12v10H2zM8 3v10'),
   close: line('m4 4 8 8M12 4l-8 8'), minus: line('M3 8h10'), full: line('M3.5 8.5v4h4M12.5 7.5v-4h-4'),
   pause: line('M5.5 4v8M10.5 4v8'), play: '<path d="M5 3.5v9l7-4.5z" fill="currentColor"/>',
   eject: line('M8 3 3.5 8.5h9zM3.5 12h9'), sort: line('m3 10 5-5 5 5'),

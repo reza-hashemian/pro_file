@@ -40,6 +40,13 @@ pub enum Code {
     BadRules,
     /// The file is not in the folder that is backed up.
     Outside,
+    /// This disk cannot hold colour tags.
+    NoTags,
+    BadAddress,
+    /// The server's fingerprint is new; `detail` shows it.
+    UnknownServer,
+    /// The server is not there or does not talk.
+    NoAnswer,
     PlanGone,
     /// Files are to be encrypted, but the backup has no key yet.
     NoKey,

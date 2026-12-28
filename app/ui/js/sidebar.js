@@ -5,6 +5,8 @@ import { glyph } from './icons.js';
 import { showError } from './dialogs.js';
 
 export const TRASH = 'trash:';
+export const TAG = 'tag:';
+export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'];
 let places = [];
 let disks = [];
 let verdicts = {};
@@ -34,7 +36,7 @@ export const diskOf = path => disks
 
 /** `go(path, newTab)` opens a place. `current` is the path being shown.
  * `health(device)` opens the disk page, `more(event, disk, eject)` its menu. */
-export function drawSidebar(current, { go, redraw, health, more }) {
+export function drawSidebar(current, { go, redraw, health, more, connect }) {
   const place = (icon, label, path, extra, cls = '') => el('div.place' + cls + (path === current ? '.on' : ''), {
     role: 'button', tabIndex: 0, title: label,
     'data-drop': path !== TRASH ? path : null,
@@ -47,7 +49,10 @@ export function drawSidebar(current, { go, redraw, health, more }) {
   const nodes = [el('h2', {}, t('places'))];
   for (const { kind, path } of places) nodes.push(place(kind, t(kind), path));
   nodes.push(place('trash', t('trash'), TRASH));
-  nodes.push(el('h2', {}, t('disks')));
+  nodes.push(el('div.palette-tags', {}, COLORS.map(color => el(`button.tag.${color}${current === TAG + color ? '.on' : ''}`, {
+    title: t(`tag-${color}`), 'aria-label': t(`tag-${color}`), onclick: e => go(TAG + color, e.ctrlKey || e.metaKey),
+  }))));
+  nodes.push(el('h2', {}, t('disks'), el('button', { title: t('connect'), 'aria-label': t('connect'), onclick: connect }, glyph('add'))));
   for (const disk of disks) {
     const label = disk.system && disk.path === '/' ? t('root') : disk.name;
     const change = async (action, event) => {
@@ -71,8 +76,14 @@ export function drawSidebar(current, { go, redraw, health, more }) {
       }, glyph('disk'), el('span', {}, label)));
       continue;
     }
-    const canEject = disk.device && !disk.system;
-    const eject = event => change('unmount', event);
+    const canEject = disk.network || (disk.device && !disk.system);
+    const leave = async event => {
+      event?.stopPropagation();
+      await call('disconnect', { path: disk.path }).catch(showError);
+      await refreshDisks();
+      redraw();
+    };
+    const eject = disk.network ? leave : event => change('unmount', event);
     const verdict = verdicts[disk.device];
     const extra = [
       ['watch', 'bad'].includes(verdict) && el('button.dot.' + verdict, {
@@ -83,8 +94,8 @@ export function drawSidebar(current, { go, redraw, health, more }) {
     const used = disk.total ? 1 - disk.free / disk.total : 0;
     const fill = el('i');
     fill.style.width = `${Math.round(used * 100)}%`;
-    const node = place('disk', label, disk.path, [...extra, el('div.use' + (used > 0.9 ? '.full' : ''), {}, fill)], '.disk');
-    node.title = `${label}: ${t('free', { size: size(disk.free) })}`;
+    const node = place(disk.network ? 'server' : 'disk', label, disk.path, [...extra, !disk.network && el('div.use' + (used > 0.9 ? '.full' : ''), {}, fill)], '.disk');
+    if (!disk.network) node.title = `${label}: ${t('free', { size: size(disk.free) })}`;
     node.addEventListener('contextmenu', e => more(e, disk, canEject ? eject : null));
     nodes.push(node);
   }

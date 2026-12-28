@@ -45,6 +45,8 @@ pub struct Disk {
     pub free: u64,
     /// The disk the system runs from. It cannot be ejected.
     pub system: bool,
+    /// A folder of another computer.
+    pub network: bool,
 }
 
 fn with_space(mut disk: Disk, at: Option<&Path>) -> Disk {
@@ -118,6 +120,7 @@ fn parse_lsblk(json: &[u8]) -> Vec<(Disk, Option<PathBuf>)> {
             total: node["size"].as_u64().unwrap_or(0),
             free: 0,
             system,
+            network: false,
         };
         out.push((disk, at.map(PathBuf::from)));
     }
@@ -151,6 +154,7 @@ pub fn disks() -> Vec<Disk> {
                 total: 0,
                 free: 0,
                 system: !d.is_removable(),
+                network: false,
             };
             with_space(disk, Some(at))
         })

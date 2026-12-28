@@ -44,6 +44,8 @@ pub struct Item {
     /// Milliseconds since 1970, which is what JavaScript wants.
     pub time: i64,
     pub hidden: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<&'static str>,
 }
 
 impl Item {
@@ -64,7 +66,12 @@ impl Item {
             Some(m) if m.is_file() => ItemKind::File,
             Some(_) => ItemKind::Special,
         };
+        let tags = match link {
+            Some(_) => Vec::new(),
+            None => crate::tags::of(path),
+        };
         Ok(Self {
+            tags,
             path: token_of(path),
             name: name.to_string_lossy().into_owned(),
             kind,

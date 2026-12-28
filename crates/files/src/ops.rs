@@ -397,6 +397,7 @@ impl Mover<'_> {
             self.tree(&entry.path(), &to.join(entry.file_name()), copied)?;
         }
         // Last: a read-only folder would refuse its own files.
+        crate::tags::carry(from, to);
         copy::set_mode(to, copy::mode(meta));
         Ok(())
     }
@@ -434,6 +435,7 @@ impl Mover<'_> {
             output.sync_all()?;
         }
         drop(output);
+        crate::tags::carry(from, tmp);
         copy::set_mode(tmp, copy::mode(&meta));
         Ok(())
     }

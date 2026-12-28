@@ -10,6 +10,8 @@ mod ops;
 mod places;
 mod preview;
 mod search;
+mod server;
+mod tags;
 pub mod text;
 mod trashcan;
 

@@ -88,8 +88,14 @@ export function showProblems(problems) {
 }
 
 /** `entries`: { label, run, keys?, off? } or null for a line. */
+/** The colours of a file, to turn on and off. */
+const colorRow = ({ colors, on, run }) => el('div.colors', {}, colors.map(color => el(`button.tag.${color}${on.includes(color) ? '.on' : ''}`, {
+  role: 'menuitemcheckbox', 'aria-checked': on.includes(color), title: t(`tag-${color}`), 'aria-label': t(`tag-${color}`),
+  onclick: () => { closeLayer(); run(color, !on.includes(color)); },
+})));
+
 export function menu(x, y, entries) {
-  const list = el('div.menu', { role: 'menu' }, entries.map(entry => entry
+  const list = el('div.menu', { role: 'menu' }, entries.map(entry => entry?.colors ? colorRow(entry) : entry
     ? el('button', { role: 'menuitem', disabled: !!entry.off, onclick: () => { closeLayer(); entry.run(); } },
       el('span', {}, entry.label), entry.keys && el('kbd', {}, entry.keys))
     : el('hr')));

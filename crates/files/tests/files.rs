@@ -783,3 +783,45 @@ fn a_backup_asks_about_files_nothing_can_make_again() {
         json!([{ "folder": "web", "command": "npm install" }])
     );
 }
+
+#[test]
+fn tags_follow_a_file_and_can_be_found() {
+    let lab = Lab::new();
+    lab.write("work/a.txt", "a");
+    lab.write("work/b.txt", "b");
+    lab.write("else/x", "x");
+    let tag = |name: &str, color: &str, on: bool| {
+        let input = json!({ "paths": [lab.token(name)], "color": color, "on": on });
+        lab.app.call("tag", input).map_err(|e| e.code)
+    };
+    if tag("work/a.txt", "red", true) == Err(Code::NoTags) {
+        return; // Not on this disk.
+    }
+    tag("work/a.txt", "blue", true).unwrap();
+    assert_eq!(tag("work/a.txt", "pink", true), Err(Code::BadRequest));
+    let tagged = |color: &str| -> Vec<String> {
+        let found = lab.ok("tagged", json!({ "color": color }));
+        let mine = |p: &&str| p.contains(lab.token("").trim_end_matches('/'));
+        let all = found.as_array().unwrap().iter();
+        let all = all.map(|i| i["path"].as_str().unwrap());
+        all.filter(mine).map(str::to_owned).collect()
+    };
+    assert_eq!(tagged("red"), [lab.token("work/a.txt")]);
+    assert!(tagged("green").is_empty());
+
+    lab.transfer("work/a.txt", "else", false, "keep");
+    assert!(tagged("red").is_empty(), "nobody looked there yet");
+    lab.transfer("else/a.txt", "work", true, "keep");
+    for folder in ["else", "work"] {
+        let list = lab.ok("list", json!({ "path": lab.token(folder) }));
+        let items = list["items"].as_array().unwrap();
+        let a = items.iter().find(|i| i["name"] == "a.txt").unwrap();
+        assert_eq!(a["tags"], json!(["red", "blue"]), "{folder}");
+        let other = items.iter().find(|i| i["name"] != "a.txt").unwrap();
+        assert_eq!(other.get("tags"), None);
+    }
+    assert_eq!(tagged("red").len(), 2);
+    tag("else/a.txt", "red", false).unwrap();
+    assert_eq!(tagged("red"), [lab.token("work/a.txt")]);
+    assert_eq!(tagged("blue").len(), 2);
+}

@@ -57,7 +57,16 @@ jobs:
           # Not a real signature, but without one Apple processors refuse to start the app.
           APPLE_SIGNING_IDENTITY: "-"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: npx --yes @tauri-apps/cli@2.12.1 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) }} -- --locked
+        run: |
+          build() {
+            npx --yes @tauri-apps/cli@2.12.1 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) }} -- --locked 2>&1 | tee build.log
+          }
+          # Making a disk image can fail for no lasting reason. What is compiled stays.
+          build && exit 0
+          text=$(grep -v Compiling build.log | tail -n 40 | tail -c 6000)
+          text=${text//'%'/%25}; text=${text//$'\r'/}; text=${text//$'\n'/%0A}
+          echo "::warning title=First try::$text"
+          build
       - name: Command line tool
         shell: bash
         run: |
