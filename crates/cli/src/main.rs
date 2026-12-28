@@ -79,7 +79,7 @@ fn worker_for(rules: &Rules) -> Worker {
 
 fn run(command: Command) -> Result<bool, Box<dyn Error>> {
     match command {
-        Command::Sample => print!("{}", pro_file_rules::SAMPLE),
+        Command::Sample => print!("{}", pro_file_rules::sample()),
         Command::Init { rules } => {
             let root = Destination::init(load(&rules)?.config())?;
             println!("Ready: {}", root.display());

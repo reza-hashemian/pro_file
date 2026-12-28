@@ -3,7 +3,16 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::Rebuildable;
 
-pub const SAMPLE: &str = include_str!("sample.toml");
+/// A commented example of a rules file, with paths of this system.
+pub fn sample() -> String {
+    let text = include_str!("sample.toml");
+    if cfg!(windows) {
+        text.replace("/home/me/work", "C:/Users/me/work")
+            .replace("/media/me/BackUp/work", "D:/BackUp/work")
+    } else {
+        text.into()
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -234,7 +243,7 @@ mod tests {
 
     #[test]
     fn sample_is_valid() {
-        Config::parse(SAMPLE).unwrap();
+        Config::parse(&sample()).unwrap();
     }
 
     #[test]
@@ -246,10 +255,15 @@ mod tests {
 
     #[test]
     fn disk_path_cannot_escape_the_disk() {
-        for path in ["../x", "/x"] {
-            let text =
-                format!("name='a'\nsource='/a'\n[destination]\ndisk='uuid:AB'\npath='{path}'");
-            assert!(Config::parse(&text).is_err());
-        }
+        let source = std::env::temp_dir();
+        let parse = |path: &str| {
+            Config::parse(&format!(
+                "name='a'\nsource='{}'\n[destination]\ndisk='uuid:AB'\npath='{path}'",
+                source.display()
+            ))
+        };
+        assert!(parse("x").is_ok());
+        assert!(parse("../x").is_err());
+        assert!(parse("/x").is_err());
     }
 }

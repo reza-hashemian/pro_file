@@ -63,6 +63,7 @@ mod tests {
         assert_eq!(stamp(from_ns(951_782_400_000_000_000)), "20000229T000000Z");
         assert!(is_stamp("20261228T142300Z"));
         assert!(!is_stamp("my-own-folder123"));
-        assert_eq!(to_ns(from_ns(-5)), -5);
+        // Windows counts in steps of 100 ns.
+        assert_eq!(to_ns(from_ns(-500)), -500);
     }
 }

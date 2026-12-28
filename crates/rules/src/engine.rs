@@ -360,7 +360,9 @@ mod tests {
     use std::fs;
 
     fn rules(root: &Path, extra: &str) -> Rules {
-        let text = format!("name='t'\nsource='/s'\n{extra}\n[destination]\npath='/d'\n");
+        // A full path on every system.
+        let full = root.display();
+        let text = format!("name='t'\nsource='{full}'\n{extra}\n[destination]\npath='{full}'\n");
         let mut config = Config::parse(&text).unwrap();
         config.source = root.into();
         Rules::new(config).unwrap()

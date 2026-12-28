@@ -1,4 +1,4 @@
-# Builds the installers. A tag like v0.1.0 also makes a draft release.
+# Builds the installers. A tag like v0.1.0 also publishes a release.
 name: Build
 
 on:
@@ -30,7 +30,8 @@ jobs:
             os: windows-latest
             bundles: msi,nsis
           - name: macOS
-            os: macos-latest
+            # Builds for both processors; its queue is shorter than that of macos-latest.
+            os: macos-15-intel
             bundles: app,dmg
             # One app for both Intel and Apple processors.
             target: universal-apple-darwin
@@ -92,8 +93,21 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      # A draft: nobody sees it until it is published by hand.
-      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --generate-notes --title "Pro File $GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" files/* --title "Pro File $GITHUB_REF_NAME" --notes "$NOTES"
         env:
+          NOTES: |
+            | System | File |
+            |---|---|
+            | Windows | `-setup.exe` or `.msi` |
+            | macOS (Intel and Apple) | `.dmg` |
+            | Debian, Ubuntu | `.deb` |
+            | Fedora, openSUSE | `.rpm` |
+            | Other Linux | `.AppImage` |
+
+            The files named `pro-file-cli` are the command line backup tool.
+
+            The app is not signed, so Windows and macOS warn the first time. On macOS: System Settings, Privacy & Security, Open Anyway.
+
+            An early version, tested mostly on Linux: try it on files you have a copy of. Checking and repairing disks works on Linux only.
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
