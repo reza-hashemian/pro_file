@@ -45,7 +45,7 @@ pub struct Item {
     pub time: i64,
     pub hidden: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<&'static str>,
+    pub tags: Vec<String>,
 }
 
 impl Item {

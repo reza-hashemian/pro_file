@@ -17,7 +17,7 @@ const at = (...p) => path.join(home, ...p);
 const write = (name, text = name) => { fs.mkdirSync(path.dirname(at(name)), { recursive: true }); fs.writeFileSync(at(name), text); };
 fs.mkdirSync(shots);
 for (const d of ['Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Desktop', 'پروژه‌ها', '.config', 'inbox']) fs.mkdirSync(at(d), { recursive: true });
-fs.writeFileSync(at('.config/user-dirs.dirs'), ['DESKTOP:Desktop', 'DOCUMENTS:Documents', 'DOWNLOAD:Downloads', 'PICTURES:Pictures', 'MUSIC:Music', 'VIDEOS:Videos']
+fs.writeFileSync(at('.config/user-dirs.dirs'), ['DESKTOP:Desktop', 'DOCUMENTS:Documents', 'DOWNLOAD:Downloads', 'PICTURES:Pictures', 'MUSIC:Music', 'VIDEOS:Videos', 'TEMPLATES:Templates']
   .map(l => l.split(':')).map(([k, v]) => `XDG_${k}_DIR="$HOME/${v}"`).join('\n'));
 write('گزارش ماهانه.txt', 'سلام\nاین یک گزارش است.\nLine three');
 write('main.rs', 'fn main() {\n    println!("hi");\n}\n');
@@ -36,9 +36,16 @@ write('پروژه‌ها/pro-file/node_modules/lib.rs', 'skip me');
 for (let i = 1; i <= 50000; i++) fs.closeSync(fs.openSync((i === 1 && fs.mkdirSync(at('many')), at('many', `فایل ${i}.txt`)), 'w'));
 for (let i = 1; i <= 4; i++) execFileSync('convert', ['-size', '900x600', `gradient:hsl(${i * 80},70%,60%)-hsl(${i * 80 + 60},80%,30%)`, at('Pictures', `عکس ${i}.png`)]);
 execFileSync('convert', ['-size', '600x900', 'plasma:tomato-steelblue', at('photo.jpg')]);
+fs.mkdirSync(at('films'));
+execFileSync('ffmpeg', ['-v', 'error', '-threads', '1', '-f', 'lavfi', '-i', 'color=red:s=320x180:d=2', '-pix_fmt', 'yuv420p', at('films/red.mp4')]);
+execFileSync('convert', ['-size', '300x400', 'xc:lightgreen', at('films/paper.pdf')]);
+write('films/broken.mkv', 'not a film');
+write('Templates/نامه.txt', 'با سلام');
 
 /* ---------- programs ---------- */
-const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: at('.config'), XDG_DATA_HOME: path.join(work, 'data'), TMPDIR: work };
+const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: at('.config'), XDG_DATA_HOME: path.join(work, 'data'), TMPDIR: work,
+  // The real desktop must not notice any of this.
+  DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(work, 'no-bus')}` };
 fs.mkdirSync(env.XDG_DATA_HOME);
 const firstMatch = (stream, pattern) => new Promise((ok, no) => {
   let all = '';
@@ -159,6 +166,8 @@ const check = async (name, run) => {
   }
 };
 
+const options = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); };
+
 /* ---------- checks ---------- */
 await cdp('Page.navigate', { url: address });
 
@@ -261,6 +270,82 @@ await check('a reload while typing a name does not close the field', async () =>
   await sleep(700);
   same(await js(`document.activeElement.className`), 'rename');
   await key('Escape');
+});
+await check('changing the keyboard layout does not end a rename; clicking elsewhere does', async () => {
+  await click(cell('song.mp3'));
+  await key('F2');
+  await until(`document.activeElement.className === 'rename'`);
+  await type('one');
+  // What a window hears when the system shows its list of layouts for a moment.
+  await js(`(() => { const f = document.activeElement; f.dispatchEvent(new FocusEvent('blur')); window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); f.dispatchEvent(new FocusEvent('focus')); })()`);
+  await sleep(300);
+  same(await js(`[document.activeElement.className, document.activeElement.value]`), ['rename', 'one.mp3']);
+  expect(has('song.mp3'), 'renamed too early');
+  await type('دو');
+  await click(`document.querySelector('#status')`);
+  await until(() => has('oneدو.mp3'), 'renamed by clicking elsewhere');
+  await key('Ctrl+Z');
+  await until(() => has('song.mp3'), 'undone');
+  await until(`!!${cell('song.mp3')}`);
+});
+await check('new files: an empty one, one from a template', async () => {
+  await goHome();
+  await click(cell('inbox'), { count: 2 });
+  await inFolder('inbox');
+  const empty = async () => { await click(`document.querySelector('#content .scroll')`, { button: 'right' }); await click(labelled('.menu button', 'فایل تازه')); };
+  await empty();
+  await shot('40-new-file');
+  await click(labelled('.menu button', 'فایل متنی'));
+  await until(`document.activeElement.className === 'rename'`, 'the name field');
+  await type('یادداشت');
+  await key('Enter');
+  await until(() => has('inbox/یادداشت.txt'), 'made and named');
+  await empty();
+  await click(labelled('.menu button', 'نامه.txt'));
+  await until(`document.activeElement.className === 'rename'`, 'the name field');
+  await key('Enter');
+  await until(() => has('inbox/نامه.txt'), 'made');
+  same(fs.readFileSync(at('inbox/نامه.txt'), 'utf8'), 'با سلام');
+  for (const name of ['یادداشت.txt', 'نامه.txt']) fs.unlinkSync(at('inbox', name));
+  await goHome();
+});
+await check('sorting from the toolbar, in icons', async () => {
+  const names = () => js(`[...document.querySelectorAll('.cell')].sort((a, b) => a.dataset.i - b.dataset.i).map(c => c.querySelector('.name').textContent).filter(n => /\\.(zip|jpg|rs)$/.test(n))`);
+  const sort = async text => { await click(`document.querySelector('[data-icon=order]')`); await click(labelled('.menu button', text)); };
+  await sort('اندازه');
+  same(await names(), ['photo.jpg', 'archive.zip', 'main.rs']);
+  await sort('برعکس');
+  same(await names(), ['main.rs', 'archive.zip', 'photo.jpg']);
+  await click(`document.querySelector('[data-icon=order]')`);
+  await shot('41-sort');
+  await click(labelled('.menu button', 'نام'));
+  same(await names(), ['archive.zip', 'main.rs', 'photo.jpg']);
+});
+await check('covers of films and PDFs, once they are turned on', async () => {
+  await click(cell('films'), { count: 2 });
+  await inFolder('films');
+  await sleep(300);
+  same(await js(`document.querySelectorAll('.cell img').length`), 0);
+  await options('پیش‌نمایش فیلم');
+  await until(`[...document.querySelectorAll('.cell img')].filter(i => i.complete && i.naturalWidth).length === 2`, 'two covers', 20000);
+  await until(`document.querySelectorAll('.cell img').length === 2`, 'the icon of the broken film', 20000);
+  await shot('42-covers');
+  await click(cell('red.mp4'));
+  await key(' ');
+  await until(`document.querySelector('.look img')?.naturalWidth === 320`, 'a larger one', 15000);
+  await key('Escape');
+  await options('پیش‌نمایش فیلم');
+  await until(`document.querySelectorAll('.cell img').length === 0`);
+  await goHome();
+});
+await check('default file manager: on, a call from a browser, off', async () => {
+  await options('فایل‌منیجر پیش‌فرض');
+  await until(labelled('.note', 'فایل‌منیجر پیش‌فرض شد') + ' != null', 'on', 9000);
+  expect(fs.readFileSync(at('.config/mimeapps.list'), 'utf8').includes('inode/directory=pro-file-default.desktop'), 'folders');
+  expect(fs.readFileSync(path.join(work, 'data/dbus-1/services/org.freedesktop.FileManager1.service'), 'utf8').includes('/examples/bridge'), 'the service');
+  await options('فایل‌منیجر پیش‌فرض');
+  await until(labelled('.note', 'پیش‌فرض قبلی') + ' != null', 'off', 9000);
+  expect(!fs.existsSync(path.join(work, 'data/dbus-1/services/org.freedesktop.FileManager1.service')), 'the service stayed');
 });
 await check('copy and paste, also with a Persian keyboard', async () => {
   await click(cell('archive.zip'));
@@ -676,11 +761,11 @@ await check('backup: from a folder to a seen and agreed plan', async () => {
   await click(labelled('.menu button', 'بکاپ این پوشه'));
   await until(`document.querySelectorAll('.entry input').length === 3`);
   same(await js(`document.querySelectorAll('.entry input')[1].value`), 'پروژه‌ها');
-  await set('.entry:nth-of-type(3) input', at('پروژه‌ها/inside'));
+  await set('.entry.browse:nth-of-type(2) input', at('پروژه‌ها/inside'));
   await shot('22-backup-new');
   await click(labelled('.backup .btn', 'ساختن و دیدن'));
   await until(labelled('.problem', 'داخل هم') + ' != null', 'overlap is refused');
-  await set('.entry:nth-of-type(3) input', at('Backup/projects'));
+  await set('.entry.browse:nth-of-type(2) input', at('Backup/projects'));
   await click(labelled('.backup .btn', 'ساختن و دیدن'));
   await inPage('فایل کپی می‌شود');
   same(fs.readdirSync(at('Backup/projects')), ['.backup-state']);
@@ -806,7 +891,125 @@ await check('backup: own rules file, mistakes, rule tester, draft survives', asy
   await quiet();
 });
 /* Tools. */
-const options = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); };
+await check('backup: a new one step by step, places chosen in a window', async () => {
+  fs.mkdirSync(at('Backup'), { recursive: true });
+  write('site/index.html', '<p>');
+  write('site/debug.log', 'log');
+  write('site/raw/a.raw', 'raw');
+  write('site/.venv/pyvenv.cfg', 'home = x');
+  await quiet();
+  await goHome();
+  await backupPage();
+  await click(labelled('.backup .btn', 'بکاپ تازه'));
+  const browse = n => click(`document.querySelectorAll('.entry.browse .btn')[${n}]`);
+  const walk = async name => { await click(labelled('.c-list button', name)); await until(labelled('.c-crumbs button:last-child', name) + ' != null', name); };
+  await browse(0);
+  await walk('site');
+  await click(labelled('.chooser .btn', 'انتخاب «site»'));
+  await until(`document.querySelectorAll('.entry input')[1].value === 'site'`, 'the name follows');
+  await browse(1);
+  await click(labelled('.c-places button', 'خانه'));
+  await walk('Backup');
+  await click(labelled('.chooser .btn', 'پوشهٔ تازه'));
+  await js(`document.querySelector('.c-new input').value = 'here'`);
+  await click(`document.querySelector('.c-new .btn')`);
+  await until(labelled('.c-crumbs button:last-child', 'here') + ' != null', 'made and opened');
+  await shot('43-chooser');
+  await click(labelled('.chooser .btn', 'انتخاب «here»'));
+  await until(`document.querySelectorAll('.entry input')[2].value === ${Q(at('Backup/here/site'))}`, 'the backup gets a folder of its own');
+  await click(labelled('.backup .btn', 'انتخاب چیزهایی'));
+  await until(`document.querySelectorAll('.steps button').length === 5`, 'the steps');
+  await until(labelled('.guide', 'هر چه اینجا') + ' != null', 'the guide');
+  const box = text => `${labelled('.tick', text)}?.querySelector('input')`;
+  same(await js(`[${box('محیط پایتون')}.checked, ${box('گزارش برنامه‌ها')}.checked]`), [true, false]);
+  await click(box('گزارش برنامه‌ها'));
+  await click(box('فایل‌های موقت'));
+  await click(box('فایل‌های موقت'));
+  await set('.adder[data-list=not_needed] input', 'cache/');
+  await click(`document.querySelector('.adder[data-list=not_needed] .btn')`);
+  await until(labelled('.chip', '**/cache/**') + ' != null', 'the pattern is completed');
+  await click(`document.querySelectorAll('.adder[data-list=not_needed] .btn')[1]`);
+  await walk('raw');
+  await click(labelled('.chooser .btn', 'انتخاب «raw»'));
+  await until(labelled('.chip', '/raw/**') + ' != null', 'a folder from the files');
+  await js(`document.querySelector('.backup').scrollTop = 0`);
+  await shot('44-rules-what');
+  await js(`document.querySelector('.lesson').open = true; document.querySelector('.lesson').scrollIntoView()`);
+  await shot('45-rules-lesson');
+  await click(labelled('.backup .btn', 'مرحلهٔ بعد'));
+  await until(`document.querySelectorAll('.group:not(.rest)').length === 2`);
+  await shot('46-rules-compare');
+  await click(labelled('.backup .btn', 'مرحلهٔ بعد'));
+  await until(labelled('.setting', 'فایلی که پاک') + ' != null');
+  await shot('47-rules-old');
+  await click(labelled('.steps button', 'امتحان'));
+  await set('.adder input', 'debug.log');
+  await until(labelled('.decision.bad', '*.log') + ' != null', 'the verdict');
+  await click(labelled('.backup .link', 'متن قوانین'));
+  const text = await until(`document.querySelector('.backup textarea')?.value`);
+  expect(/not_needed +=.*"\*\.log", "\*\*\/cache\/\*\*", "\/raw\/\*\*"/.test(text), text);
+  expect(text.includes('# kept even when') && !text.includes('*.tmp'), text);
+  await click(labelled('.backup .link', 'مرحله‌به‌مرحله'));
+  await until(`!!document.querySelector('.steps')`);
+  await click(labelled('.backup .btn', 'ساختن و دیدن'));
+  await inPage('فایل کپی می‌شود');
+  await click(labelled('.backup .btn', 'شروع کپی'));
+  await until(labelled('.note', 'بکاپ تمام شد') + ' != null', 'the end', 40000);
+  same(fs.readdirSync(at('Backup/here/site')).sort(), ['.backup-state', 'index.html']);
+  await key('Escape');
+  await quiet();
+});
+await check('backup list: made by hand, runs when the disk comes, shows each folder', async () => {
+  write('notes/n.txt', 'n');
+  await js(`(() => { const b = window.__PRO_FILE_BRIDGE__; const real = window.realCall = b.call; window.plugged = true;
+    b.call = async (name, input) => { const answer = await real(name, input);
+      if (name !== 'disks') return answer;
+      const mine = answer.filter(d => d.id && d.path && ${Q(home)}.startsWith(d.path)).sort((a, b) => b.path.length - a.path.length)[0];
+      // The other disks of this computer are never offered here.
+      return window.plugged ? [{ ...mine, system: false }] : []; }; })()`);
+  await until(labelled('.place', 'دیسک سیستم') + ` != null && document.querySelectorAll('.place.disk').length === 1`, 'the disk', 9000);
+  await backupPage();
+  await click(labelled('.backup .btn', 'فهرست تازه'));
+  await until(`!!document.querySelector('.cards')`);
+  await shot('48-list-new');
+  await set('.backup input[type=text]', 'هارد کار');
+  for (const name of ['notes', 'site']) {
+    await click(labelled('.backup .btn', 'اضافه کردن پوشه'));
+    await click(labelled('.c-places button', 'خانه'));
+    await click(labelled('.c-list button', name));
+    await click(labelled('.chooser .btn', `انتخاب «${name}»`));
+    await until(labelled('.folders li', name) + ' != null', name);
+  }
+  await until(labelled('.folders li', 'site') + '.textContent.length > 0');
+  await set('.entry.browse input', at('Backup/list'));
+  await click(labelled('.backup .btn', 'تنظیم قانون کلی'));
+  await until(`document.querySelectorAll('.steps button').length === 3`);
+  await click(labelled('.backup .btn', 'قبول'));
+  await until(`document.querySelectorAll('.folders li').length === 2`);
+  await shot('49-list-form');
+  await js(`window.plugged = false`);
+  await click(`[...document.querySelectorAll('.backup .acts .btn')].find(b => b.textContent === 'ذخیره')`);
+  await until(labelled('.list', 'هارد کار') + ' != null', 'saved');
+  await until(`!${labelled('.place', 'دیسک سیستم')}`, 'unplugged', 9000);
+  expect(!has('Backup/list'), 'started too early');
+  await js(`window.plugged = true`);
+  await until(() => has('Backup/list/notes/n.txt'), 'started by itself', 20000);
+  await until(labelled('.note', 'تمام شد') + ' != null', 'the end', 40000);
+  // `site` has a backup of its own, so it goes where that says.
+  expect(!has('Backup/list/site'), 'its own rules count');
+  await until(`document.querySelectorAll('.results li').length === 2`, 'each folder');
+  await js(`document.querySelector('.list details').open = true; document.querySelector('.list').scrollIntoView()`);
+  await shot('50-list-done');
+  await click(labelled('.results li', 'notes') + `?.querySelector('.link')`);
+  await inPage('بکاپ به‌روز است');
+  await click(labelled('.backup .btn', 'عقب'));
+  await click(labelled('.list .link', 'حذف از فهرست'));
+  await click(labelled('.dialog .btn', 'حذف از فهرست'));
+  await until(`!document.querySelector('.list')`, 'forgotten');
+  await js('window.__PRO_FILE_BRIDGE__.call = window.realCall');
+  await key('Escape');
+  await quiet();
+});
 await check('palette: a command, a folder below, the keyboard', async () => {
   await goHome();
   await key('Ctrl+K');
@@ -947,7 +1150,7 @@ await check('git: commit, push, history, branches, and the page stays while brow
   await inGit('کنار گذاشته‌ها (۱)');
   same(fs.readFileSync(at('repos/mine/a.txt'), 'utf8') === 'changed', false);
   await click(labelled('.git .link', 'برگرداندن'));
-  await until(() => fs.readFileSync(at('repos/mine/a.txt'), 'utf8') === 'changed', 'the change is back');
+  await until(() => has('repos/mine/a.txt') && fs.readFileSync(at('repos/mine/a.txt'), 'utf8') === 'changed', 'the change is back');
   await inGit('a.txt');
   // Branches.
   await click(labelled('.git .seg button', 'شاخه‌ها'));
@@ -1066,6 +1269,155 @@ await check('a connected backup disk offers its plan and starts nothing', async 
   await key('Escape');
   await quiet();
 });
+/* Docker: a small project of our own on the real Docker, when it and an image are there. Nothing is downloaded. */
+const quietly = (...words) => { try { return execFileSync('docker', words, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 }); } catch { return ''; } };
+const image = quietly('images', '--format', '{{.Repository}}:{{.Tag}}').split('\n').find(i => /^(alpine|busybox|redis|nginx):.*(alpine|latest|\d)/.test(i));
+const stackName = `pro-file-test-${process.pid}`;
+const dockerFiles = () => {
+  const service = more => `    image: ${image}\n    pull_policy: never\n    init: true\n    stop_grace_period: 1s\n    mem_limit: 64m\n${more}`;
+  write('dock/docker-compose.yml', `name: ${stackName}\nservices:\n  web:\n${service(`    entrypoint: ["sh", "-c", "i=0; while true; do i=$$((i+1)); echo line $$i; echo an error happened >&2; sleep 1; done"]\n    environment:\n      SECRET_KEY: very-secret\n      EMPTY: "\${PRO_FILE_NOT_SET}"\n    ports: ["127.0.0.1::80"]\n    volumes: ["./data:/data", "store:/store"]\n`)}  broken:\n${service('    entrypoint: ["sh", "-c", "echo bye; exit 3"]\n')}  extra:\n${service('    entrypoint: ["sleep", "60"]\n    profiles: [tools]\n')}volumes:\n  store:\n`);
+  write('dock/docker-compose.dev.yml', `services:\n  dev:\n${service('    entrypoint: ["sleep", "60"]\n')}`);
+  write('dock/data/file.txt', 'data');
+  write('dock/sub/compose.yaml', 'services:\n  other:\n    image: none\n');
+};
+await check('docker: says so where there is no Compose file', async () => {
+  await goHome();
+  await js(`window.dispatchEvent(new Event('focus'))`);
+  same(await js(`!!document.querySelector('.docker-chip')`), false);
+});
+if (!image) console.log('left  docker: no Docker or no small image here');
+else {
+  try {
+    await check('docker: a project from up to down', async () => {
+      dockerFiles();
+      await until(`!!${cell('dock')}`);
+      await click(cell('dock'), { count: 2 });
+      await inFolder('dock');
+      await until(`!!document.querySelector('.docker-chip')`, 'the chip');
+      await click(`document.querySelector('.docker-chip')`);
+      const row = name => `[...document.querySelectorAll('.service')].find(s => s.querySelector('b').textContent === ${Q(name)})`;
+      await until(`!!${row('web')}`, 'the services', 20000);
+      await until(labelled('.docker', 'ساخته نشده') + ' != null');
+      same(await js(`[...document.querySelectorAll('.picker .chip')].map(c => c.textContent)`), ['docker-compose.yml', 'docker-compose.dev.yml']);
+      expect(await js(`document.querySelector('.warnings').textContent.includes('PRO_FILE_NOT_SET')`), 'the warning');
+      await click(labelled('.sync .btn', 'روشن کردن'));
+      await until(`document.querySelector('.docker .pill.good') != null && !!document.querySelector('.usage')`, 'running', 40000);
+      await until(`${row('web')}?.querySelector('.state.ok') != null`, 'web', 20000);
+      await until(`${row('broken')}?.querySelector('.state.bad') != null`, 'broken', 20000);
+      await until(`${row('web')}.querySelectorAll('.usage span')[1].textContent !== '…'`, 'memory', 20000);
+      expect(await js(`!!${row('web')}.querySelector('.ports .link')`), 'the port');
+      await click(`${row('web')}.querySelector('button.name')`);
+      await until(`document.querySelectorAll('.env .link').length > 1`, 'the details', 15000);
+      expect(!(await js(`document.querySelector('.detail').textContent`)).includes('very-secret'), 'a secret without asking');
+      await js(`document.querySelector('.env').open = true`);
+      await click(`document.querySelector('.env [aria-label$=SECRET_KEY]')`);
+      expect((await js(`document.querySelector('.detail').textContent`)).includes('very-secret'), 'the value');
+      await js(`document.querySelector('.docker').scrollTop = 0`);
+      await shot('60-docker');
+      await js(`document.querySelector('.mount').scrollIntoView()`);
+      await shot('61-docker-detail');
+      await set('[data-keep=command]', 'cat /data/file.txt; exit 4');
+      await click(labelled('.adder .btn', 'اجرا'));
+      await until(`document.querySelector('.detail .lines')?.textContent.includes('data') && document.querySelector('.detail .lines').textContent.includes('۴')`, 'the answer', 15000);
+      await click(`${row('web')}.querySelector('[aria-label=لاگ]')`);
+      await until(`document.querySelectorAll('.log-box .lines .bad').length > 1`, 'the logs', 15000);
+      const lines = await js(`document.querySelectorAll('.log-box .lines div').length`);
+      await until(`document.querySelectorAll('.log-box .lines div').length > ${lines}`, 'more lines', 8000);
+      await shot('62-docker-logs');
+      await set('.log-bar input', 'happened');
+      await until(`[...document.querySelectorAll('.log-box .lines div')].every(d => d.textContent.includes('happened'))`, 'the filter');
+      await click(labelled('.docker .seg button', 'سرویس‌ها'));
+      await click(`${row('web')}.querySelector('[aria-label="خاموش کردن"]')`);
+      await until(`${row('web')}?.querySelector('.state.off') != null`, 'stopped', 20000);
+      await click(labelled('.sync .btn', 'down'));
+      await shot('63-docker-down');
+      await click(labelled('.dialog .btn', 'down'));
+      await until(() => quietly('ps', '-aq', '--filter', `label=com.docker.compose.project=${stackName}`).trim() === '', 'gone', 40000);
+      expect(quietly('volume', 'ls', '-q').includes(`${stackName}_store`), 'the data stays');
+      await until(labelled('.docker', 'ساخته نشده') + ` != null && document.querySelectorAll('.docker .seg button').length === 5`, 'the end', 15000);
+    });
+    await check('docker: networks, ports, a volume saved and put back', async () => {
+      const inside = script => quietly('exec', `${stackName}-web-1`, 'sh', '-c', script).trim();
+      const tab = text => click(labelled('.docker .seg button', text));
+      await tab('سرویس‌ها');
+      await click(labelled('.sync .btn', 'روشن کردن'));
+      await until(() => inside('echo on') === 'on', 'running', 40000);
+      await until(`!document.querySelector('.docker .title .spin') && document.querySelectorAll('.usage').length > 0`, 'the end', 30000);
+      inside('mkdir -p /store/d && echo first > /store/d/a && echo x > /store/.hid && chown -R 999:1000 /store/d && chmod 600 /store/d/a');
+      await tab('شبکه');
+      await until(`!!document.querySelector('.network .net-head small bdi')?.textContent.includes('bridge')`, 'the network', 15000);
+      same(await js(`[document.querySelectorAll('.door').length, document.querySelector('.door small').textContent]`), [1, 'فقط همین کامپیوتر']);
+      await shot('64-docker-net');
+      await tab('داده‌ها');
+      const card = `document.querySelector(${Q(`[data-volume="${stackName}_store"]`)})`;
+      await until(`!!${card}?.querySelector('.size')?.textContent`, 'the size', 20000);
+      await shot('65-docker-data');
+      const press = text => click(`[...${card}.querySelectorAll('.btn')].find(b => b.textContent === ${Q(text)})`);
+      const copies = () => fs.readdirSync(at('inbox')).filter(n => n.startsWith(stackName));
+      const walk = async () => { await click(labelled('.c-places button', 'خانه')); await click(labelled('.c-list button', 'inbox')); await until(labelled('.c-crumbs button:last-child', 'inbox') + ' != null'); };
+      await press('بکاپ');
+      await walk();
+      await click(labelled('.chooser .btn', 'انتخاب «inbox»'));
+      await click(labelled('.dialog .btn', 'خاموش کن و بکاپ بگیر'));
+      await until(labelled('.note', 'آماده شد') + ' != null', 'saved', 40000);
+      same(copies().length, 1);
+      const names = execFileSync('tar', ['tzvf', at('inbox', copies()[0]), '--numeric-owner'], { encoding: 'utf8' });
+      expect(/-rw------- 999\/1000 .*\.\/d\/a/.test(names) && names.includes('./.hid'), names);
+      same(inside('cat /store/d/a'), 'first');
+      inside('echo second > /store/d/a; echo new > /store/later; rm /store/.hid');
+      await quiet();
+      await until(`!document.querySelector('.copy-bar')`);
+      await press('برگرداندن');
+      await walk();
+      await click(labelled('.c-list button', copies()[0]));
+      await click(labelled('.chooser .btn', 'انتخاب «'));
+      await click(labelled('.dialog .btn', 'جایگزین کن'));
+      await until(labelled('.note', 'برگشت') + ' != null', 'put back', 40000);
+      same(inside('cat /store/d/a /store/.hid; ls /store; stat -c "%u:%g %a" /store/d/a'), 'first\nx\nd\n999:1000 600');
+      same(copies().length, 2);
+      // A damaged file changes nothing.
+      fs.writeFileSync(at('inbox/broken.tar.gz'), fs.readFileSync(at('inbox', copies()[0])).subarray(0, 60));
+      await until(`!document.querySelector('.copy-bar')`);
+      await sleep(1500); // The page reads everything again after a copy.
+      await press('برگرداندن');
+      await walk();
+      await click(labelled('.c-list button', 'broken'));
+      await click(labelled('.chooser .btn', 'انتخاب «'));
+      await click(labelled('.dialog .btn', 'جایگزین کن'));
+      await until(labelled('.note', 'بکاپ خوانده نمی‌شود') + ' != null', 'refused', 20000);
+      errors.length = 0; // This one was provoked.
+      same(inside('cat /store/d/a'), 'first');
+      same(quietly('ps', '-aq', '--filter', 'label=pro-file=helper').trim(), '');
+      for (const name of [...copies(), 'broken.tar.gz']) fs.unlinkSync(at('inbox', name));
+      await quiet();
+      await tab('سرویس‌ها');
+      await click(labelled('.sync .btn', 'down'));
+      await click(labelled('.dialog .btn', 'down'));
+      await until(() => quietly('ps', '-aq', '--filter', `label=com.docker.compose.project=${stackName}`).trim() === '', 'gone', 40000);
+      await until(`!document.querySelector('.docker .title .spin')`);
+    });
+    await check('docker: another file, a broken one, other projects', async () => {
+      await click(labelled('.picker .chip', 'dev.yml'));
+      await until(labelled('.service b', 'dev') + ' != null', 'the other file', 20000);
+      await click(`document.querySelector('.picker input')`);
+      await until(labelled('.service b', 'web') + ' != null && ' + labelled('.service b', 'dev') + ' != null', 'both files', 20000);
+      write('dock/docker-compose.dev.yml', 'services: [');
+      await click(`document.querySelector('.docker [aria-label="تازه کردن"]')`);
+      await until(labelled('.docker .problem', 'داکر خطا داد') + ' != null', 'Docker says why', 20000);
+      await click(`document.querySelector('.docker [aria-label="کارهای دیگر"]')`);
+      await click(labelled('.menu button', 'همهٔ پروژه‌ها'));
+      await until(labelled('.docker h4', 'همهٔ پروژه‌ها') + ' != null');
+      await until(`!document.querySelector('.docker .wait')`, 'the list', 15000);
+      await click(`document.querySelector('#panel header [aria-label=بستن]')`);
+      await goHome();
+    });
+  } finally {
+    const left = quietly('ps', '-aq', '--filter', `label=com.docker.compose.project=${stackName}`).split('\n').filter(Boolean);
+    if (left.length) quietly('rm', '-f', ...left);
+    quietly('network', 'rm', `${stackName}_default`);
+    quietly('volume', 'rm', `${stackName}_store`);
+  }
+}
 /* Tags, two panes, servers. */
 await check('tags: painted from the menu, listed by colour, gone again', async () => {
   await goHome();
@@ -1082,6 +1434,26 @@ await check('tags: painted from the menu, listed by colour, gone again', async (
   await click(`document.querySelector('.palette-tags .tag.green')`);
   await until(labelled('.empty', 'این رنگ را ندارد') + ' != null');
   await goHome();
+});
+await check('own tags: made from the menu, in the sidebar, deleted everywhere', async () => {
+  await goHome();
+  await click(cell('main.rs'), { button: 'right' });
+  await click(`document.querySelector('.colors .more')`);
+  await until(`!!document.querySelector('.dialog input[type=text]')`);
+  await js(`document.querySelector('.dialog input[type=text]').value = 'مشتری'`);
+  await click(`document.querySelectorAll('.swatches .tag')[8]`);
+  await shot('51-tag-new');
+  await click(labelled('.dialog .btn', 'ساختن تگ'));
+  await until(`!!${cell('main.rs')}?.closest('.cell').querySelector('.tags [title=مشتری]')`, 'painted');
+  await until(`getComputedStyle(document.querySelector('.palette-tags [title=مشتری]')).backgroundColor === 'rgb(214, 64, 159)'`, 'its colour');
+  await click(`document.querySelector('.palette-tags [title=مشتری]')`);
+  await until(`document.querySelectorAll('.cell').length === 1 && !!${cell('main.rs')}`, 'only that one');
+  await shot('52-tag-list');
+  await click(`document.querySelector('.palette-tags [title=مشتری]')`, { button: 'right' });
+  await click(labelled('.menu button', 'حذف تگ'));
+  await click(labelled('.dialog .btn', 'حذف تگ'));
+  await inFolder('home');
+  await until(`!!${cell('main.rs')} && !document.querySelector('[title=مشتری]')`, 'gone');
 });
 await check('two panes: keyboard, copy across, drag across, both stay fresh', async () => {
   write('left/one.txt', '1');

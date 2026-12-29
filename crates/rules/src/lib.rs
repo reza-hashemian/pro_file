@@ -7,7 +7,7 @@ mod detect;
 mod engine;
 mod environment;
 
-pub use answers::{decide, encrypt};
+pub use answers::{change, decide, encrypt};
 pub use config::*;
 pub use detect::{Rebuildable, detect};
 pub use engine::*;

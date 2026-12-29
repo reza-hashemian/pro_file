@@ -19,7 +19,9 @@ You do not have to write anything to get a backup: right-click a folder, choose 
 
 ## Where the rules are
 
-Every backup has one text file in [TOML](https://toml.io). In the window: menu, **Backup**, then **Rules** under the backup. There you can edit the text, save it, and use **Try the rules on a file** to see what would happen to any file, and why.
+Every backup has one text file in [TOML](https://toml.io). In the window: menu, **Backup**, then **Rules** under the backup. They are shown as five pages: places, what is copied, how files are compared, old versions, and a page to try the rules on any file. Each tick changes one line of the file, and your comments stay. **See the rules as text** shows the file itself, where everything on this page can be written.
+
+A **backup list** has general rules of the same kind. They count for every folder in the list that has no backup of its own.
 
 You can also bring a file of your own with **Choose a rules file**. The files are kept here, and the terminal program `pro-file-cli` reads the same ones:
 
@@ -54,6 +56,8 @@ For every file, the first line that fits wins:
 5. A **`[[compare]]`** group with `by = "skip"` leaves it out.
 6. **Virtual machine images** are asked about (`vm_images`).
 7. Everything else is copied.
+
+When a whole disk is backed up, the folders of the operating system in its top folder, such as `$RECYCLE.BIN`, `System Volume Information` and `lost+found`, are always left out.
 
 ## How patterns work
 

@@ -40,6 +40,8 @@ pub enum Why {
     VmImage,
     Default,
     StateFolder,
+    /// What systems keep at the top of a disk for themselves, such as its trash.
+    SystemFolder,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -67,20 +69,32 @@ struct Pattern {
     raw: String,
     matcher: GlobMatcher,
     whole_path: bool,
+    /// `a/b/**` names everything in `a/b`, so also the folder itself.
+    folder: Option<GlobMatcher>,
 }
 
 impl Pattern {
     fn new(raw: &str) -> Result<Self, ConfigError> {
-        let glob = GlobBuilder::new(raw.trim_start_matches('/'))
-            .literal_separator(true)
-            .case_insensitive(true)
-            .build()
-            .map_err(|e| ConfigError::Invalid(format!("pattern \"{raw}\": {e}")))?;
+        let compile = |text: &str| {
+            GlobBuilder::new(text)
+                .literal_separator(true)
+                .case_insensitive(true)
+                .build()
+                .map(|glob| glob.compile_matcher())
+                .map_err(|e| ConfigError::Invalid(format!("pattern \"{raw}\": {e}")))
+        };
+        let text = raw.trim_start_matches('/');
+        let folder = text.strip_suffix("/**").filter(|f| !f.is_empty());
         Ok(Self {
             raw: raw.into(),
-            matcher: glob.compile_matcher(),
+            matcher: compile(text)?,
             whole_path: raw.contains('/'),
+            folder: folder.map(compile).transpose()?,
         })
+    }
+
+    fn covers(&self, dir: &Path) -> bool {
+        self.folder.as_ref().is_some_and(|f| f.is_match(dir))
     }
 
     fn matches(&self, rel: &Path, name: &OsStr) -> bool {
@@ -224,11 +238,21 @@ impl Rules {
         if parent.rel.as_os_str().is_empty() && name == STATE_DIR {
             return FolderDecision::Exclude(Why::StateFolder);
         }
+        if parent.rel.as_os_str().is_empty() && is_system_folder(name) {
+            return FolderDecision::Exclude(Why::SystemFolder);
+        }
         let abs = parent.abs.join(name);
         if let Some(kind) = detect(&abs, name, &self.config.ignore.rebuildable) {
             return FolderDecision::Exclude(Why::Rebuildable { kind });
         }
-        let ignored = self.ignored_by(parent, name, true);
+        let rel = parent.rel.join(name);
+        let unneeded = self.not_needed.iter().find(|p| p.covers(&rel));
+        let ignored = match unneeded {
+            Some(p) if parent.ignored.is_none() => Some(Why::NotNeeded {
+                pattern: p.raw.clone(),
+            }),
+            _ => self.ignored_by(parent, name, true),
+        };
         if let Some(why) = &ignored
             && self.always_keep.is_empty()
         {
@@ -236,7 +260,7 @@ impl Rules {
         }
         let mut folder = Folder {
             abs,
-            rel: parent.rel.join(name),
+            rel,
             layers: parent.layers.clone(),
             ignored,
             warnings: Vec::new(),
@@ -337,6 +361,26 @@ impl Rules {
     }
 }
 
+fn is_system_folder(name: &OsStr) -> bool {
+    const NAMES: [&str; 7] = [
+        "$RECYCLE.BIN",
+        "System Volume Information",
+        "lost+found",
+        ".Trashes",
+        ".Spotlight-V100",
+        ".fseventsd",
+        ".DocumentRevisions-V100",
+    ];
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    // `.Trash-1000` belongs to the user with that number.
+    let trash = name
+        .strip_prefix(".Trash-")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    trash || NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
 /// `[02]-work/` in an ignore file means "0-work" or "2-work". When a folder with
 /// that literal name sits next to the file, the writer almost surely meant the folder.
 fn bracket_warnings(file: &Path, dir: &Path) -> Vec<String> {
@@ -424,6 +468,28 @@ mod tests {
         assert!(included(&r, "target/my-notes.txt"));
         assert!(!included(&r, "crate/target/debug/x"));
         assert!(!included(&r, "py/anything/lib/a.py"));
+    }
+
+    #[test]
+    fn whole_folders_nobody_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "app/.cache/a/b", "");
+        write(root, "app/.cache/.env", "");
+        write(root, ".Trash-1000/files/x", "");
+        write(root, "app/.Trash-1000/x", "");
+        let r = rules(root, "ignore.not_needed=['**/.cache/**']");
+        let FolderDecision::Enter(app) = r.folder(&r.root(), OsStr::new("app")) else {
+            panic!("left out");
+        };
+        let FolderDecision::Enter(cache) = r.folder(&app, OsStr::new(".cache")) else {
+            panic!("a kept file may be inside");
+        };
+        assert!(cache.is_ignored(), "no empty folder in the backup");
+        assert!(!included(&r, "app/.cache/a/b"));
+        assert!(included(&r, "app/.cache/.env"));
+        assert!(!included(&r, ".Trash-1000/files/x"));
+        assert!(included(&r, "app/.Trash-1000/x"));
     }
 
     #[test]

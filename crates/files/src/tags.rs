@@ -2,6 +2,7 @@
 //! is renamed or moved, also by other programs. On Linux this is the attribute
 //! that KDE uses too. A list of tagged paths only helps to find them again.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
@@ -13,6 +14,84 @@ use crate::error::{At, Code, Failure, Result};
 use crate::{Item, path_of};
 
 pub const COLORS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
+
+/// A tag the person made. On the file only its name is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Own {
+    pub name: String,
+    /// `#rrggbb`
+    pub color: String,
+}
+
+/// Read once, since every tagged file asks for it.
+static OWN: Mutex<Option<Vec<Own>>> = Mutex::new(None);
+
+fn own_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("pro-file").join("own-tags.json"))
+}
+
+fn read_own() -> Vec<Own> {
+    let text = own_file().and_then(|file| fs::read(file).ok());
+    serde_json::from_slice(&text.unwrap_or_default()).unwrap_or_default()
+}
+
+fn with_own<T>(run: impl FnOnce(&[Own]) -> T) -> T {
+    run(OWN.lock().unwrap().get_or_insert_with(read_own))
+}
+
+/// The tags the person made, fresh from the disk: another window may have made one.
+pub fn own() -> Vec<Own> {
+    let all = read_own();
+    *OWN.lock().unwrap() = Some(all.clone());
+    all
+}
+
+fn write_own(all: Vec<Own>) -> Result<()> {
+    let file = own_file().unwrap_or_default();
+    write_file(&file, &serde_json::to_vec_pretty(&all).unwrap_or_default()).at(&file)?;
+    *OWN.lock().unwrap() = Some(all);
+    Ok(())
+}
+
+/// Makes a tag, or gives one that exists another colour.
+pub fn make(new: Own) -> Result<Vec<Own>> {
+    let name = new.name.trim().to_owned();
+    let bad = name.is_empty()
+        || name.chars().count() > 40
+        || name.contains(|c: char| c == ',' || c.is_control())
+        || COLORS.iter().any(|c| c.eq_ignore_ascii_case(&name));
+    let hex = new.color.strip_prefix('#').unwrap_or_default();
+    if bad || hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Failure::new(Code::InvalidName, Path::new(&name), "bad tag"));
+    }
+    let mut all = own();
+    match all.iter_mut().find(|t| same(&t.name, &name)) {
+        Some(old) => old.color = new.color,
+        None => all.push(Own {
+            name,
+            color: new.color,
+        }),
+    }
+    write_own(all.clone())?;
+    Ok(all)
+}
+
+/// Forgets a tag and takes it off every file that is known to have it.
+pub fn forget(name: &str) -> Result<Vec<Own>> {
+    let files: Vec<String> = find(name).into_iter().map(|item| item.path).collect();
+    for file in files {
+        // A file that cannot be changed keeps a word that nobody shows.
+        let _ = set(&[file], name, false);
+    }
+    let mut all = own();
+    all.retain(|t| !same(&t.name, name));
+    write_own(all.clone())?;
+    Ok(all)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
 
 #[cfg(unix)]
 fn load(path: &Path) -> io::Result<Vec<u8>> {
@@ -72,14 +151,19 @@ fn words(path: &Path) -> Vec<String> {
     words.map(str::to_owned).collect()
 }
 
-/// The colours of a file. Other tags it may have are left alone.
-pub fn of(path: &Path) -> Vec<&'static str> {
+/// The colours and own tags of a file. Other words it may have are left alone.
+pub fn of(path: &Path) -> Vec<String> {
     let words = words(path);
     if words.is_empty() {
         return Vec::new();
     }
-    let has = |color: &&str| words.iter().any(|w| w.eq_ignore_ascii_case(color));
-    COLORS.into_iter().filter(has).collect()
+    let has = |tag: &str| words.iter().any(|w| same(w, tag));
+    let colors = COLORS.iter().filter(|c| has(c)).map(|c| (*c).to_owned());
+    let mut all: Vec<String> = colors.collect();
+    with_own(|own| {
+        all.extend(own.iter().filter(|t| has(&t.name)).map(|t| t.name.clone()));
+    });
+    all
 }
 
 /// Copies carry the tags of the original, where the disk can hold them.
@@ -103,9 +187,14 @@ fn read_index() -> BTreeSet<String> {
 
 fn write_index(all: &BTreeSet<String>) -> io::Result<()> {
     let file = index_file().ok_or_else(|| io::Error::other("no settings folder"))?;
-    fs::create_dir_all(file.parent().unwrap_or(&file))?;
+    write_file(&file, &serde_json::to_vec(all).unwrap_or_default())
+}
+
+/// Never leaves half a file behind.
+fn write_file(file: &Path, text: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(file.parent().unwrap_or(file))?;
     let part = file.with_extension("part");
-    fs::write(&part, serde_json::to_vec(all).unwrap_or_default())?;
+    fs::write(&part, text)?;
     fs::rename(part, file)
 }
 
@@ -125,7 +214,8 @@ pub fn note(items: &[Item]) {
 }
 
 pub fn set(tokens: &[String], color: &str, on: bool) -> Result<Value> {
-    if !COLORS.contains(&color) {
+    let known = COLORS.contains(&color) || with_own(|own| own.iter().any(|t| same(&t.name, color)));
+    if !known {
         return Err(Failure::new(
             Code::BadRequest,
             Path::new(color),
@@ -138,7 +228,7 @@ pub fn set(tokens: &[String], color: &str, on: bool) -> Result<Value> {
     for token in tokens {
         let path = path_of(token)?;
         let mut words = words(&path);
-        words.retain(|w| !w.eq_ignore_ascii_case(color));
+        words.retain(|w| !same(w, color));
         if on {
             words.push(color.into());
         }
@@ -176,7 +266,7 @@ pub fn find(color: &str) -> Vec<Item> {
         match Item::read(&path) {
             Ok(item) => {
                 let keep = !item.tags.is_empty();
-                if item.tags.contains(&color) {
+                if item.tags.iter().any(|t| same(t, color)) {
                     found.push(item);
                 }
                 keep

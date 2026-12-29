@@ -1,11 +1,33 @@
 import { el } from './dom.js';
 import { t, date, size } from './i18n.js';
-import { fileIcon, hasThumb, kindOf } from './icons.js';
+import { fileIcon, hasCover, hasThumb, kindOf } from './icons.js';
+import { dot } from './tags.js';
 import { picture } from './backend.js';
 
 const TILE = { w: 116, h: 122 };
 const ROW = 26;
 const PAD = 10;
+
+/* Covers of films and PDFs: two at a time, the newest first, and none for
+ * cells that were scrolled away meanwhile. */
+const waiting = [];
+let drawing = 0;
+function later(image, src) {
+  waiting.push([image, src]);
+  setTimeout(nextCover); // Once the cell is in the page.
+}
+function nextCover() {
+  while (drawing < 2 && waiting.length) {
+    const [image, src] = waiting.pop();
+    if (!image.isConnected) continue;
+    drawing++;
+    const done = () => { drawing--; nextCover(); };
+    image.addEventListener('load', done, { once: true });
+    image.addEventListener('error', done, { once: true });
+    image.src = src;
+  }
+}
+
 const rtl = () => document.documentElement.dir === 'rtl';
 
 /**
@@ -16,7 +38,7 @@ export class Grid {
   /** `mode` is tiles, list or simple (one column of names). */
   constructor(mode, host) {
     this.mode = mode;
-    this.host = host; // { isSelected, isCut, thumbs }
+    this.host = host; // { isSelected, isCut, thumbs, covers }
     this.items = [];
     this.cells = new Map();
     this.perRow = 1;
@@ -99,14 +121,19 @@ export class Grid {
   make(i) {
     const item = this.items[i];
     const pic = el('div.pic', {}, fileIcon(item));
-    if (hasThumb(item) && this.host.thumbs(item)) {
-      const image = el('img', { alt: '', draggable: false, src: picture(item, this.mode === 'tiles' ? 128 : 48) });
+    const slow = this.host.covers?.() && hasCover(item);
+    if ((slow || hasThumb(item)) && this.host.thumbs(item)) {
+      const image = el('img', { alt: '', draggable: false });
+      // The same size everywhere, since a film is not drawn twice for nothing.
+      const src = picture(item, slow || this.mode === 'tiles' ? 128 : 48);
       image.addEventListener('load', () => pic.firstChild.remove(), { once: true });
       image.addEventListener('error', () => image.remove(), { once: true });
+      if (slow) later(image, src);
+      else image.src = src;
       pic.append(image);
     }
     const name = el('div.name', { title: item.from ? `${item.from}/${item.name}` : item.name }, item.name);
-    const tags = item.tags?.length && el('span.tags', {}, item.tags.map(color => el(`i.tag.${color}`, { title: t(`tag-${color}`) })));
+    const tags = item.tags?.length && el('span.tags', {}, item.tags.map(tag => dot('i', tag)));
     const row = Math.floor(i / this.perRow);
     let cell;
     if (this.mode === 'tiles') {

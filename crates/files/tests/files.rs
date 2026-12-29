@@ -969,3 +969,222 @@ fn git_page_from_first_commit_to_a_conflict() {
     ask("git_commit", json!({ "message": "x", "trusted": true })).unwrap();
     assert!(lab.path("repo/ran").exists());
 }
+
+#[test]
+fn new_files_are_empty_or_from_a_template() {
+    let lab = Lab::new();
+    lab.write("work/x", "");
+    let form = lab.write("form.txt", "Dear");
+    let make = |name: &str, from: Option<&Path>| {
+        let from = from.map(token_of);
+        let input = json!({ "path": lab.token("work"), "name": name, "from": from });
+        lab.app.call("new_file", input).map_err(|e| e.code)
+    };
+    assert_eq!(make("a.txt", None).unwrap(), lab.token("work/a.txt"));
+    assert_eq!(
+        make("a.txt", Some(&form)).unwrap(),
+        lab.token("work/a (2).txt")
+    );
+    assert_eq!(
+        (lab.read("work/a.txt"), lab.read("work/a (2).txt")),
+        (String::new(), "Dear".into())
+    );
+    assert_eq!(make("a/b", None), Err(Code::InvalidName));
+    assert_eq!(make("c", Some(&lab.path("none"))), Err(Code::NotFound));
+    assert!(!lab.has("work/c"), "nothing half made stays");
+    assert_eq!(lab.ok("undo", json!({}))["label"], "new-file");
+    assert!(lab.has("work/a.txt") && !lab.has("work/a (2).txt"));
+}
+
+#[test]
+fn own_tags_are_made_painted_and_forgotten() {
+    let lab = Lab::new();
+    lab.write("work/a.txt", "a");
+    let make = |name: &str, color: &str| {
+        let input = json!({ "name": name, "color": color });
+        lab.app.call("tag_make", input).map_err(|e| e.code)
+    };
+    for (name, color) in [
+        ("", "#112233"),
+        ("Red", "#112233"),
+        ("a,b", "#112233"),
+        ("x", "blue"),
+    ] {
+        assert_eq!(make(name, color), Err(Code::InvalidName), "{name}");
+    }
+    make("مشتری", "#112233").unwrap();
+    let all = make("مشتری", "#445566").unwrap();
+    let mine = |all: &Value| {
+        let all = all.as_array().unwrap().iter();
+        all.filter(|t| t["name"] == "مشتری")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mine(&all), [json!({ "name": "مشتری", "color": "#445566" })]);
+    let paint = json!({ "paths": [lab.token("work/a.txt")], "color": "مشتری", "on": true });
+    if lab.app.call("tag", paint).is_err() {
+        return; // Not on this disk.
+    }
+    let tags = || {
+        let list = lab.ok("list", json!({ "path": lab.token("work") }));
+        list["items"][0].get("tags").cloned()
+    };
+    assert_eq!(tags(), Some(json!(["مشتری"])));
+    assert_eq!(
+        lab.ok("tagged", json!({ "color": "مشتری" }))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(mine(&lab.ok("tag_forget", json!({ "name": "مشتری" }))).is_empty());
+    assert_eq!(tags(), None);
+}
+
+#[test]
+fn rules_are_changed_in_parts() {
+    let lab = Lab::new();
+    let text = lab.ok(
+        "backup_draft",
+        json!({ "name": "p", "source": lab.token("work"), "to": lab.token("to") }),
+    );
+    let read = lab.ok("backup_edit", json!({ "text": text }));
+    assert_eq!(read["text"], text);
+    assert_eq!(read["rules"]["source"], lab.token("work"));
+    let mut rules = read["rules"].clone();
+    rules["ignore"]["not_needed"] = json!(["*.log"]);
+    rules["destination"] = json!({ "disk": null, "path": lab.token("else") });
+    let made = lab.ok("backup_edit", json!({ "text": text, "rules": rules }));
+    assert_eq!(made["rules"], rules);
+    assert!(made["text"].as_str().unwrap().contains("# kept even when"));
+    rules["ignore"]["not_needed"] = json!(["a{"]);
+    let input = json!({ "text": text, "rules": rules });
+    assert_eq!(lab.code("backup_edit", input), Code::BadRules);
+}
+
+#[test]
+fn a_list_backs_up_many_folders_to_a_disk_and_from_it() {
+    let lab = Lab::new();
+    // The disk that this very folder is on plays the part of the one that is plugged in.
+    let disks = lab.ok("disks", json!({}));
+    let here = lab.token("");
+    let disks = disks.as_array().unwrap().iter();
+    let disk = disks
+        .filter(|d| d["id"].is_string())
+        .filter(|d| d["path"].as_str().is_some_and(|p| here.starts_with(p)))
+        .max_by_key(|d| d["path"].as_str().unwrap().len());
+    let Some(disk) = disk else {
+        return; // A container without disks.
+    };
+    let disk = json!({ "id": disk["id"], "name": "Test disk" });
+    lab.write("one/work/a.txt", "a");
+    lab.write("one/work/b.log", "b");
+    lab.write("two/work/c.log", "c");
+    lab.write("two/work/local.db", "db");
+    lab.write("two/work/.gitignore", "*.db\n");
+    let general = lab.ok("batch_rules", json!({}));
+    let general = general.as_str().unwrap();
+    let general = general.replace("not_needed   = []", "not_needed = [\"*.log\"]");
+    let list = |more: Value| {
+        let mut all = json!({
+            "id": null, "name": "my list", "disk": disk, "from_disk": false, "auto": true,
+            "place": lab.token("disk"), "rules": general,
+            "folders": [{ "path": lab.token("one/work") }, { "path": lab.token("two/work") }],
+        });
+        for (key, value) in more.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        all
+    };
+    let run = |id: &Value| {
+        let job = lab.ok("batch_run", json!({ "id": id }));
+        let end = lab.events.iter();
+        let mut end = end.filter(|e| e["id"] == job && e["state"] != "running");
+        end.next().unwrap()["batch"].clone()
+    };
+    let shown = |id: &Value| {
+        let all = lab.ok("batch_list", json!({}));
+        let all = all.as_array().unwrap();
+        all.iter().find(|l| l["id"] == *id).unwrap().clone()
+    };
+    assert_eq!(
+        lab.code("batch_save", list(json!({ "folders": [] }))),
+        Code::NoFolder
+    );
+    assert_eq!(
+        lab.code("batch_save", list(json!({ "place": "../x" }))),
+        Code::BadRequest
+    );
+
+    // To the disk. Both folders have one name, and one has rules of its own.
+    let own = general.replace("[\"*.log\"]", "[]");
+    let own = own.lines().map(|line| match line {
+        l if l.starts_with("name =") => "name = \"own\"".to_owned(),
+        l if l.starts_with("source =") => format!("source = {:?}", lab.path("two/work")),
+        l if l.starts_with("path =") => format!("path = {:?}", lab.path("own")),
+        l => l.to_owned(),
+    });
+    let own = own.collect::<Vec<_>>().join("\n");
+    let own = lab.ok("backup_save", json!({ "id": null, "text": own }));
+    let id = lab.ok("batch_save", list(json!({})));
+    let saved = shown(&id);
+    assert_eq!(saved["folders"][1]["name"], "work-2");
+    assert_eq!(saved["own"], json!(["work-2"]));
+    assert!(!saved["place"].as_str().unwrap().starts_with('/'));
+    let end = run(&id);
+    assert_eq!(end["error"], Value::Null, "{end}");
+    let of = |end: &Value, i: usize, key: &str| end["folders"][i][key].clone();
+    assert_eq!(
+        (of(&end, 0, "copied"), of(&end, 0, "own")),
+        (json!(1), json!(false)),
+        "{end}"
+    );
+    assert_eq!(
+        (of(&end, 1, "copied"), of(&end, 1, "own")),
+        (json!(2), json!(true)),
+        "{end}"
+    );
+    assert_eq!(of(&end, 1, "questions"), 1);
+    assert!(lab.has("disk/work/a.txt") && !lab.has("disk/work/b.log"));
+    assert!(
+        lab.has("own/c.log") && !lab.has("disk/work-2"),
+        "it goes where its own rules say"
+    );
+    assert_eq!(shown(&id)["last"]["folders"][0]["copied"], 1);
+
+    // Again: nothing to do, except for a folder that has vanished.
+    fs::remove_dir_all(lab.path("two")).unwrap();
+    let end = run(&id);
+    assert_eq!(of(&end, 0, "copied"), 0, "{end}");
+    assert_eq!(of(&end, 1, "error")["code"], "not-found", "{end}");
+    assert!(lab.has("own/c.log"));
+
+    // A folder gets rules of its own, and the next run uses that same backup.
+    let ask = json!({ "id": id, "folder": "work" });
+    let made = lab.ok("batch_own", ask.clone());
+    assert_eq!(lab.ok("batch_own", ask), made);
+    let job = lab.ok("backup_plan", json!({ "id": made["id"] }));
+    assert_eq!(lab.ended(&job)["result"]["up_to_date"], true);
+    lab.ok("backup_drop", json!({}));
+    lab.ok("batch_remove", json!({ "id": id }));
+    for id in [&own, &made["id"]] {
+        lab.ok("backup_remove", json!({ "id": id }));
+    }
+
+    // From the disk to this computer.
+    let from = json!({
+        "from_disk": true, "place": lab.token("home"), "folders": [{ "path": lab.token("one/work") }],
+    });
+    let id = lab.ok("batch_save", list(from));
+    assert!(
+        !shown(&id)["folders"][0]["path"]
+            .as_str()
+            .unwrap()
+            .starts_with('/')
+    );
+    let end = run(&id);
+    assert_eq!(of(&end, 0, "copied"), 1, "{end}");
+    assert_eq!(lab.read("home/work/a.txt"), "a");
+    lab.ok("batch_remove", json!({ "id": id }));
+    assert!(lab.has("home/work/a.txt"), "the copies stay");
+}

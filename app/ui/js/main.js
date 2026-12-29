@@ -1,15 +1,18 @@
-import { $, el } from './dom.js';
+import { $, el, onLeave } from './dom.js';
 import { appWindow, call, clipboard, dragOut, onDragIn, onEvent } from './backend.js';
 import { Grid } from './grid.js';
-import { glyph } from './icons.js';
+import { extension, glyph, kindOf } from './icons.js';
 import * as i18n from './i18n.js';
-import { COLORS, TAG, TRASH, nameOf as diskName, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
+import { TAG, TRASH, nameOf as diskName, allDisks, diskOf, drawSidebar, jobEvent, refreshDisks, refreshHealth, setPlaces, stopJobs, working } from './sidebar.js';
 import { openHealth, rescued, scanEvent, setActions } from './health.js';
 import { backupEnded, backupProgress, disksArrived, newBackup, openBackups, setBackupActions } from './backup.js';
+import { editTag, forgetTag, isOwn, loadTags, tagName } from './tags.js';
+import { listEnded } from './lists.js';
 import { lookProgress, openLeftovers, openSpace, openTwins, setToolActions } from './tools.js';
 import { openPalette, paletteFound } from './palette.js';
 import { openServer } from './server.js';
 import { openAbout, startAbout } from './about.js';
+import { dockerChip, dockerEvent, dockerLook, openDocker, startDocker, toggleDocker } from './docker.js';
 import { gitChip, gitLook, gitMark, openGit, startGit, toggleGit } from './git.js';
 import { hidePanel, panelButton, startPanel } from './panel.js';
 import { baseName, parentOf as folderOf, setPlatform } from './paths.js';
@@ -149,7 +152,7 @@ const handFree = () => (held && !$('#ghost') ? new Promise(done => { letGo.push(
 async function read(path) {
   if (path.startsWith(TAG)) {
     const color = path.slice(TAG.length);
-    return { path, crumbs: [{ name: t(`tag-${color}`), path }], items: await call('tagged', { color }), free: null };
+    return { path, crumbs: [{ name: tagName(color), path }], items: await call('tagged', { color }), free: null };
   }
   if (path !== TRASH) return call('list', { path });
   const list = await call('trash_list');
@@ -220,11 +223,12 @@ async function loadColumns(own = tab) {
 
 /* ---------- drawing ---------- */
 
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const SORTS = {
   name: null, // Rust already sorted by name, with proper Persian order.
   time: (a, b) => b.time - a.time,
   size: (a, b) => b.size - a.size,
-  kind: (a, b) => (a.name.split('.').pop() < b.name.split('.').pop() ? -1 : a.name.split('.').pop() > b.name.split('.').pop() ? 1 : 0),
+  kind: (a, b) => compare(kindOf(a), kindOf(b)) || compare(extension(a.name), extension(b.name)),
 };
 
 function visible(items) {
@@ -242,6 +246,7 @@ const hostOf = own => {
     isSelected: item => state().selection.has(item.path) || (own.view === 'cols' && own.columns.some(c => c.next === item.path)),
     isCut: item => shelf.cut && shelf.paths.includes(item.path),
     thumbs: () => state().path !== TRASH,
+    covers: () => settings.covers,
     badge: item => gitMark(item) ?? gitBadge(state().git?.[item.path]),
   };
 };
@@ -258,13 +263,17 @@ function gitBadge(state) {
 
 /** Asks Git after the folder is shown, and not again for every small change. */
 async function readGit(state, quiet) {
-  if (noFolder()) return gitLook(null);
+  if (noFolder()) {
+    dockerLook(null);
+    return gitLook(null);
+  }
   if (quiet && performance.now() - (state.gitAt ?? -1e9) < 5000) {
     // Not lost, only later: the last change of a series counts too.
     state.gitLater ??= setTimeout(() => { state.gitLater = null; if (state === here()) readGit(state); }, 5000);
     return;
   }
   state.gitAt = performance.now();
+  dockerLook(state.path);
   gitLook(state.path);
   if (settings.git === false) return;
   const found = await call('look_git', { path: state.path }).catch(() => null);
@@ -282,13 +291,37 @@ function draw() {
   drawStatus();
 }
 
-const redrawSidebar = () => drawSidebar(here().path, { go, redraw: redrawSidebar, health: openHealth, more: diskMenu, connect: connectServer });
+const redrawSidebar = () => drawSidebar(here().path, { go, redraw: redrawSidebar, health: openHealth, more: diskMenu, connect: connectServer, tagMenu, newTag: () => makeTag() });
 
 const connectServer = () => openServer(async path => {
   await refreshDisks();
   if (path) go(path);
   else redrawSidebar();
 });
+
+/** Makes a tag, and paints the files with it that were meant. */
+async function makeTag(paths) {
+  const tag = await editTag();
+  if (!tag) return;
+  if (paths) await paint(tag, true, paths);
+  redrawSidebar();
+}
+
+function tagMenu(event, tag) {
+  event.preventDefault();
+  const changed = () => { load(); loadOther(); };
+  menu(event.clientX, event.clientY, [
+    { icon: 'documents', label: t('open'), run: () => go(TAG + tag) },
+    { icon: 'tab', label: t('openTab'), run: () => openTab(TAG + tag) },
+    isOwn(tag) && null,
+    isOwn(tag) && { icon: 'pencil', label: t('tag-edit'), run: async () => { if (await editTag(tag)) changed(); } },
+    isOwn(tag) && { icon: 'trash', label: t('tag-forget'), run: async () => {
+      if (!await forgetTag(tag)) return;
+      if (here().path === TAG + tag) go(home);
+      else changed();
+    } },
+  ].filter(entry => entry === null || entry));
+}
 
 function diskMenu(event, disk, eject) {
   event.preventDefault();
@@ -490,16 +523,32 @@ function emptyNote() {
   return el('div.empty', {}, t(isTrash() ? 'trashEmpty' : noFolder() ? 'noTagged' : 'emptyFolder'));
 }
 
+function sortBy(key, desc = false) {
+  Object.assign(settings, { sort: key, desc });
+  save();
+  drawContent();
+  drawOther();
+}
+
+function sortMenu(x, y) {
+  menu(x, y, [
+    ...['name', 'time', 'size', 'kind'].map(key => ({ label: t(`sort-${key}`), on: settings.sort === key, run: () => sortBy(key) })),
+    null,
+    { label: t('sort-desc'), on: settings.desc, run: () => sortBy(settings.sort, !settings.desc) },
+  ]);
+}
+
+/** Where a menu opens that belongs to a button. */
+function below(button) {
+  const box = button.getBoundingClientRect();
+  return [document.documentElement.dir === 'rtl' ? box.right : box.left, box.bottom + 4];
+}
+
 function headRow() {
   const column = (key, cls) => {
     const on = settings.sort === key;
-    return el(`button.${cls}${on ? '.on' : ''}${on && settings.desc ? '.desc' : ''}`, { onclick: () => {
-      settings.desc = on ? !settings.desc : false;
-      settings.sort = key;
-      save();
-      drawContent();
-      drawOther();
-    } }, t(key), on && glyph('sort'));
+    return el(`button.${cls}${on ? '.on' : ''}${on && settings.desc ? '.desc' : ''}`, { onclick: () => sortBy(key, on && !settings.desc) },
+      t(key), on && glyph('sort'));
   };
   return el('div.head-row', {}, column('name', 'c-name'), column('time', 'c-time'), column('size', 'c-size'), column('kind', 'c-kind'));
 }
@@ -542,6 +591,7 @@ function drawBar() {
     tool('forward', t('forward'), () => travel(1), tab.at === tab.history.length - 1, false, true),
     tool('up', t('up'), goUp, !parentOf(data)),
     crumbs, views,
+    tool('order', t('sort'), e => sortMenu(...below(e.currentTarget)), noFolder() && !data.items.length),
     isTrash() ? tool('trash', t('emptyTrash'), emptyTrash, !data.items.length) : tool('plus', t('newFolder'), newFolder, noFolder()),
     tool('gear', t('options'), e => optionsMenu(e.currentTarget)),
     search, panelButton(),
@@ -569,7 +619,7 @@ function drawStatus() {
     left = tab.search.done ? t(tab.search.limited ? 'limited' : 'found', { n: total }) : t('searching', { n: total });
   }
   const right = tab.search ? t('searchNote') : state.data.free != null ? t('free', { size: i18n.size(state.data.free) }) : '';
-  $('#status').replaceChildren(el('span', {}, left), gitChip() ?? '', el('span', {}, right));
+  $('#status').replaceChildren(el('span', {}, left), gitChip() ?? '', dockerChip() ?? '', el('span', {}, right));
 }
 
 function setView(view) {
@@ -588,7 +638,7 @@ function editAddress() {
   input.focus();
   let done = false;
   const finish = () => { if (!done) { done = true; drawBar(); live.scroller.focus(); } };
-  input.addEventListener('blur', finish);
+  onLeave(input, finish);
   input.addEventListener('keydown', async e => {
     e.stopPropagation();
     if (e.key === 'Escape') finish();
@@ -878,8 +928,8 @@ const transfer = guard(async (paths, to, copy) => {
 });
 
 /** One colour, on or off, for everything selected. */
-const paint = guard(async (color, on) => {
-  await call('tag', { paths: selected().map(i => i.path), color, on });
+const paint = guard(async (color, on, paths = selected().map(i => i.path)) => {
+  await call('tag', { paths, color, on });
   await load();
   loadOther();
 });
@@ -973,10 +1023,29 @@ const undo = guard(async () => {
 
 const newFolder = guard(async () => {
   if (noFolder()) return;
-  const path = await call('new_folder', { path: here().path, name: t('newFolderName') });
+  nameNow(await call('new_folder', { path: here().path, name: t('newFolderName') }));
+});
+
+/** Selects what was just made and asks for its name. */
+async function nameNow(path) {
   await load();
   select([path]);
   rename();
+}
+
+const FILES = [['text', 'txt'], ['markdown', 'md'], ['page', 'html'], ['json', 'json'], ['python', 'py'], ['shell', 'sh']];
+
+/** What can be made here: plain files, and the person's own templates. */
+const newFileMenu = guard(async (x, y) => {
+  if (noFolder()) return;
+  const own = await call('templates');
+  const make = guard(async (name, from = null) => nameNow(await call('new_file', { path: here().path, name, from })));
+  menu(x, y, [
+    ...FILES.map(([kind, ending]) => ({ icon: 'file', label: t(`new-${kind}`), keys: `.${ending}`, run: () => make(`${t('newFileName')}.${ending}`) })),
+    { icon: 'file', label: t('new-other'), run: () => make(t('newFileName')) },
+    own.length > 0 && null,
+    ...own.map(item => ({ icon: 'twins', label: item.name, run: () => make(item.name, item.path) })),
+  ].filter(entry => entry === null || entry));
 });
 
 function rename() {
@@ -1008,7 +1077,7 @@ function rename() {
       showError(error);
     }
   };
-  input.addEventListener('blur', () => finish(true));
+  onLeave(input, () => finish(true));
   input.addEventListener('keydown', e => {
     e.stopPropagation();
     if (e.key === 'Enter') finish(true);
@@ -1082,9 +1151,9 @@ function noteRecent(path) {
 function showPalette() {
   const folder = noFolder() ? home : here().path;
   const commands = [
-    ['newFolder', newFolder], ['newTab', () => openTab(here().path)], ['backup', openBackups],
+    ['newFolder', newFolder], ['newFile', () => newFileMenu(innerWidth / 2, 120)], ['sort', () => sortMenu(innerWidth / 2, 120)], ['newTab', () => openTab(here().path)], ['backup', openBackups],
     ['space', () => openSpace(folder)], ['leftovers', () => openLeftovers(folder)], ['twins', () => openTwins(folder)],
-    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['two', toggleTwo], ['git', () => openGit(folder)], ['about', openAbout], ['terminal', guard(() => call('terminal', { path: folder }))],
+    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['two', toggleTwo], ['git', () => openGit(folder)], ['docker', () => openDocker(folder)], ['about', openAbout], ['covers', toggleCovers], ['as-default', toggleDefault], ['terminal', guard(() => call('terminal', { path: folder }))],
     ['trash', () => go(TRASH)], ['showHidden', toggleHidden], ['undo', undo],
     ['tiles', () => setView('tiles')], ['list', () => setView('list')], ['cols', () => setView('cols')],
     ['light', () => setTheme('light')], ['dark', () => setTheme('dark')], ['auto', () => setTheme('auto')], ['language', switchLanguage],
@@ -1155,14 +1224,16 @@ function contextMenu(event, grid) {
       { icon: 'pencil', label: t('rename'), run: rename, keys: 'F2', off: many },
       { icon: 'trash', label: t('toTrash'), run: () => trash(), keys: 'Delete' },
       null,
-      { colors: COLORS, on: item.tags ?? [], run: paint },
+      { tags: true, on: item.tags ?? [], run: paint, more: () => makeTag(selected().map(i => i.path)) },
     ].filter(e => e === null || e);
   } else {
     entries = [
       { icon: 'plus', label: t('newFolder'), run: newFolder, keys: key('Ctrl+Shift+N'), off: noFolder() },
+      { icon: 'file', label: t('newFile'), run: () => newFileMenu(event.clientX, event.clientY), off: noFolder() },
       { icon: 'paste', label: t('paste'), run: paste, keys: key('Ctrl+V'), off: !shelf.paths.length || noFolder() },
       { icon: 'undo', label: t('undo'), run: undo, keys: key('Ctrl+Z') },
       null,
+      { icon: 'order', label: t('sort'), run: () => sortMenu(event.clientX, event.clientY) },
       { icon: 'check', label: t('selectAll'), run: selectAll, keys: key('Ctrl+A') },
       { icon: 'list', label: t('copyPath'), run: copyPath },
       { icon: 'terminal', label: t('terminal'), run: guard(() => call('terminal', { path: here().path })), off: noFolder() },
@@ -1173,10 +1244,10 @@ function contextMenu(event, grid) {
 }
 
 function optionsMenu(button) {
-  const box = button.getBoundingClientRect();
   const theme = (value, icon) => ({ icon, label: t(value), on: settings.theme === value, run: () => setTheme(value) });
-  menu(document.documentElement.dir === 'rtl' ? box.right : box.left, box.bottom + 4, [
+  menu(...below(button), [
     { icon: 'eye', label: t('showHidden'), on: settings.hidden, keys: key('Ctrl+H'), run: toggleHidden },
+    { icon: 'videos', label: t('covers'), on: !!settings.covers, run: toggleCovers },
     { icon: 'tab', label: t('newTab'), keys: key('Ctrl+T'), run: () => openTab(here().path) },
     { icon: 'two', label: t('two'), on: !!other, keys: 'F3', run: toggleTwo },
     { icon: 'undo', label: t('undo'), keys: key('Ctrl+Z'), run: undo },
@@ -1188,12 +1259,45 @@ function optionsMenu(button) {
     { icon: 'broom', label: t('leftovers'), run: () => openLeftovers(here().path), off: noFolder() },
     { icon: 'twins', label: t('twins'), run: () => openTwins(here().path), off: noFolder() },
     { icon: 'branch', label: t('git'), run: () => openGit(here().path), off: noFolder() },
+    { icon: 'docker', label: t('docker'), run: () => openDocker(noFolder() ? home : here().path) },
     { icon: 'pulse', label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: noFolder() || !diskOf(here().path)?.device },
     null, theme('auto', 'desktop'), theme('light', 'light'), theme('dark', 'dark'), null,
+    { icon: 'docker', label: t('d-marks'), on: settings.docker !== false, run: () => toggleDocker(noFolder() ? null : here().path) },
     { icon: 'branch', label: t('g-marks'), on: settings.git !== false, run: () => toggleGit(noFolder() ? null : here().path) },
+    asDefault.can && { icon: 'home', label: t('as-default'), on: asDefault.on, run: toggleDefault },
     { icon: 'language', label: t('language'), run: switchLanguage },
     { icon: 'info', label: t('about'), run: openAbout },
-  ]);
+  ].filter(entry => entry === null || entry));
+}
+
+/** Pictures of films and PDFs. Off at first: drawing them costs time. */
+const toggleCovers = guard(async () => {
+  settings.covers = !settings.covers;
+  save();
+  drawContent();
+  drawOther();
+  if (!settings.covers) return;
+  const { video, pdf } = await call('covers');
+  const missing = [!video && 'ffmpeg', !pdf && 'poppler-utils'].filter(Boolean);
+  toast(missing.length ? t('covers-need', { names: `\u2066${missing.join(' ')}\u2069` }) : t('covers-on'));
+});
+
+let asDefault = { can: false, on: false }; // Whether the system opens folders here.
+const toggleDefault = guard(async () => {
+  if (!asDefault.can) return toast(t('e-unsupported'));
+  asDefault = await call('default_set', { on: !asDefault.on });
+  if (!asDefault.on) return toast(t('default-off'));
+  if (!asDefault.waits) return toast(t('default-on'));
+  await ask({ title: t('default-on'), text: t('default-waits'), buttons: [{ label: t('ok'), value: true, style: 'main' }] });
+});
+
+/** Another program wants to show files. */
+async function showFor({ path, select: files }) {
+  const unused = tabs.length === 1 && tab.history.length === 1 && here().path === home;
+  if (unused) go(path);
+  else if (here().path !== path || tab.search) openTab(path);
+  await latest;
+  if (files.length) select(files);
 }
 
 function toggleHidden() {
@@ -1329,16 +1433,21 @@ function backendEvent(event) {
     const hit = one => event.paths.some(p => shownIn(one).includes(p));
     if (!tab.search && hit(tab)) reloadSoon();
     if (other && !other.tab.search && hit(other.tab)) loadOther();
+  } else if (event.type === 'docker') {
+    dockerEvent(event);
+  } else if (event.type === 'show') {
+    showFor(event);
   } else if (event.type === 'scan') {
     scanEvent(event);
   } else if (event.type === 'job') {
     const ended = jobEvent(event);
     if (!ended) return backupProgress(event);
+    if (ended.batch) listEnded(ended.batch);
     if (ended.backup) backupEnded(ended.backup, ended.state);
     if (ended.label === 'plan' || ended.label === 'verify') return;
     if (ended.rescued) rescued(ended.rescued);
     else if (ended.problems.length) showProblems(ended.problems);
-    else if (ended.state === 'cancelled' && !ended.backup) toast(t('cancelled'));
+    else if (ended.state === 'cancelled' && !ended.backup && !ended.batch) toast(t('cancelled'));
     refreshDisks().then(async () => {
       loadOther();
       await load();
@@ -1385,6 +1494,7 @@ async function start() {
     changed: () => load({ quiet: true }),
     show: showInFolder,
   });
+  startDocker(settings, save, { redraw: () => tab && here().data && drawStatus(), go: path => go(path), show: showInFolder, home: () => home });
   await onEvent(backendEvent);
   const info = await call('start');
   platform = info.platform;
@@ -1397,8 +1507,9 @@ async function start() {
   setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });
   setToolActions({ go, undo, changed: () => load({ quiet: true }), show: showInFolder });
   setBackupActions({ go, disks: allDisks, home: () => home });
-  await refreshDisks();
+  await Promise.all([refreshDisks(), loadTags()]);
   addEventListener('keydown', onKey);
+  call('default').then(found => { asDefault = found; }).catch(() => {});
   watchHand();
   addEventListener('focus', checkShelf);
   checkShelf();
@@ -1417,6 +1528,7 @@ async function start() {
   setInterval(watchDisks, 5000);
   spot = $('#content');
   openTab(info.first ?? home);
+  latest?.then(() => info.select?.length && select(info.select));
   if (settings.two) toggleTwo();
   const look = async () => { await refreshHealth(); if (!busy()) redrawSidebar(); };
   look();

@@ -347,6 +347,7 @@ fn reason(why: &Why) -> String {
         Why::VmImage => "virtual machine image".into(),
         Why::Default => "no special rule".into(),
         Why::StateFolder => "belongs to the backup itself".into(),
+        Why::SystemFolder => "belongs to the system, not to you".into(),
     }
 }
 

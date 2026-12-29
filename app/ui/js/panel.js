@@ -5,7 +5,7 @@ import { toast } from './dialogs.js';
 
 /* Pages beside the files. They stay while one works in the folders, and hiding
  * the panel keeps them too: only their close button ends them. */
-const ICONS = { health: 'pulse', backup: 'backup', space: 'space', leftovers: 'broom', twins: 'twins', git: 'branch', about: 'info' };
+const ICONS = { health: 'pulse', backup: 'backup', space: 'space', leftovers: 'broom', twins: 'twins', git: 'branch', docker: 'docker', about: 'info' };
 const pages = []; // { kind, title, body, closed, top }
 let front = null;
 let hidden = false;
@@ -13,7 +13,7 @@ let settings = { panel: 400 };
 let save = () => {};
 
 const panel = () => $('#panel');
-const inFront = page => !hidden && front === page;
+export const inFront = page => !hidden && front === page;
 
 /** Opens a page. One of the same kind is replaced. */
 export function openPage(kind, title, body, closed = () => {}) {

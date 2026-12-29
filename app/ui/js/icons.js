@@ -16,6 +16,7 @@ const GLYPHS = {
   list: line('M2.5 4h11M2.5 8h11M2.5 12h11'), cols: line('M2 3h12v10H2zM6 3v10M10 3v10'),
   gear: line('M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7') + '<circle cx="10.5" cy="4.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="11.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/>',
   plus: line('M2 4.2A1.2 1.2 0 0 1 3.2 3h2.6l1.5 1.6h5.5A1.2 1.2 0 0 1 14 5.8v6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8zM8 7v4M6 9h4'),
+  order: line('M4.5 3v10M2 10.5l2.5 2.5 2.5-2.5M9 4h5M9 8h4M9 12h2.5'), file: line('M4 2h5l3 3v9H4zM9 2v3h3M8 7.5v4M6 9.5h4'),
   add: line('M8 3.5v9M3.5 8h9'), server: line('M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.5M5 11h.5'), two: line('M2 3h12v10H2zM8 3v10'),
   panel: line('M2 3h12v10H2zM9.5 3v10M11.3 6h1M11.3 8.5h1'),
   eye: line('M1.5 8S4 3.7 8 3.7 14.5 8 14.5 8 12 12.3 8 12.3 1.5 8 1.5 8z') + '<circle cx="8" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/>',
@@ -33,6 +34,7 @@ const GLYPHS = {
   light: line('M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9') + '<circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.5"/>',
   dark: line('M13 9.6A5.5 5.5 0 0 1 6.4 3 5.5 5.5 0 1 0 13 9.6z'), language: line('M2 4h7M5.5 2.5V4M8 4c-.6 2.6-2.4 4.6-5 5.8M3.7 6.5C4.6 8 6 9 7.8 9.7M8.3 13.5l2.7-6.5 2.7 6.5M9.2 11.5h3.6'),
   close: line('m4 4 8 8M12 4l-8 8'), minus: line('M3 8h10'), full: line('M3.5 8.5v4h4M12.5 7.5v-4h-4'),
+  stop: line('M4 4h8v8H4z'), volume: line('M3 4.200c0-1.200 2.200-2.200 5-2.200s5 1 5 2.200-2.200 2.200-5 2.200-5-1-5-2.200zM3 4.200v7.600c0 1.200 2.200 2.200 5 2.200s5-1 5-2.200V4.200M3 8c0 1.200 2.200 2.200 5 2.200S13 9.200 13 8'), net: line('M5.500 2h5v3.500h-5zM1.500 10.500h4V14h-4zM10.500 10.500h4V14h-4zM8 5.500V8M3.500 10.500V8h9v2.500'), docker: line('M1.5 8.5h11.2c.9 0 1.600-.4 1.900-1.100M1.500 8.500c0 3 1.900 4.500 5 4.500 3.400 0 5.600-1.500 6.600-4.600M3 8.500V6.300h7.500v2.200M5.500 8.500V4h2.500v4.500M5.500 6.300H8'),
   pause: line('M5.5 4v8M10.5 4v8'), play: '<path d="M5 3.5v9l7-4.5z" fill="currentColor"/>',
   eject: line('M8 3 3.5 8.5h9zM3.5 12h9'), sort: line('m3 10 5-5 5 5'),
   home: line('M2.5 7.5 8 3l5.5 4.5M4 6.8V13h8V6.8'), desktop: line('M2 3h12v8H2zM6 13.5h4'),
@@ -52,9 +54,9 @@ export function glyph(name, cls) {
 
 const KINDS = {
   image: ['#30a46c', 'png jpg jpeg gif webp bmp svg heic tif tiff ico psd'],
-  video: ['#e5484d', 'mp4 mkv mov avi webm m4v flv ts'],
+  video: ['#e5484d', 'mp4 mkv mov avi webm m4v flv wmv mpg mpeg 3gp mts m2ts ogv'],
   audio: ['#d6409f', 'mp3 wav flac ogg m4a aac opus'],
-  code: ['#0a6ae0', 'js jsx tsx py rs c h cpp hpp cs java kt go rb php swift sh bash zsh ps1 bat lua r dart vue svelte sql ipynb'],
+  code: ['#0a6ae0', 'js jsx ts tsx py rs c h cpp hpp cs java kt go rb php swift sh bash zsh ps1 bat lua r dart vue svelte sql ipynb'],
   web: ['#e0730a', 'html htm css scss xml'],
   data: ['#12908e', 'json toml yaml yml ini env csv tsv db sqlite sqlite3 lock conf'],
   text: ['#6b6b76', 'txt md rst log srt tex'],
@@ -80,6 +82,9 @@ export function kindOf(item) {
 
 export const hasThumb = item =>
   item.kind === 'file' && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(item.name) && item.size > 0;
+
+/** Films and PDFs. Drawing them takes longer, so the person turns it on. */
+export const hasCover = item => item.kind === 'file' && item.size > 0 && ['video', 'pdf'].includes(kindOf(item));
 
 const LINK = '<g><circle cx="50" cy="50" r="10" fill="#fff" stroke="#8a8f99"/><path d="M46 54l8-8M48 45.500h6.500v6.500" fill="none" stroke="#333" stroke-width="2"/></g>';
 const PAGE = '<path d="M14 6a4 4 0 0 1 4-4h20l12 12v44a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4z" fill="#fff" stroke="#b4b8c0"/><path d="M38 2v12h12" fill="#e6e9ee" stroke="#b4b8c0"/>';

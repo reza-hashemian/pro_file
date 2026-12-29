@@ -35,6 +35,9 @@ Copying a folder full of projects is slow and wasteful: gigabytes of `node_modul
 - **Secrets can be encrypted.** `.env` files and keys are stored in the open [age](https://age-encryption.org) format.
 - **It can be checked.** One click compares the whole backup with its recorded hashes.
 
+- **Rules are set step by step.** Tick what you do not need, such as logs or `.venv`, and every page explains itself. The rules stay a plain text file.
+- **Lists run when a disk is connected.** Back up many folders to a disk, or a whole work disk to your computer. A folder with rules of its own keeps them; the others use the rules of the list. The app has to be open for this.
+
 Want to write the rules yourself? **[Writing backup rules](docs/rules.md)** explains them with examples.
 
 ## Two panes, tabs and colour tags
@@ -43,7 +46,9 @@ Want to write the rules yourself? **[Writing backup rules](docs/rules.md)** expl
 
 - Icons, list and columns, with a quick preview on the space bar
 - Two folders side by side with `F3`; copy across with `F6`
-- Colour tags that stay on a file when it is renamed or moved
+- Colour tags that stay on a file when it is renamed or moved, and tags of your own in any colour
+- Covers for films and PDFs, once you turn them on (Linux needs `ffmpeg` and `poppler-utils`)
+- New files from the right-click menu: text, Markdown, scripts, or your own templates
 - Copy, paste and drag files to and from other programs, such as chats, browsers and editors
 - Undo for copying, moving, renaming and the trash
 - Backup, Git and the other tools open beside the files and keep their results while you browse
@@ -61,6 +66,22 @@ Want to write the rules yourself? **[Writing backup rules](docs/rules.md)** expl
 - A change you discard is set aside and can be brought back
 
 It runs the Git on your computer, with your own settings and keys. If a project's settings name programs that Git would run, it asks before it touches them.
+
+## Docker beside your files
+
+In a folder with a Compose file, the status bar shows how many of its containers are running. The Docker page has the rest:
+
+- Up, build, restart, pull and down, with the output as it comes
+- State, health, processor and memory of every container
+- Live logs of one service or all of them, with a filter
+- A terminal inside a container, or a single command without leaving the page
+- Networks drawn with their services, and which ports other computers can reach
+- Volumes with their size and who uses them. Back one up to a `.tar.gz`, put it back, or delete it. Containers can rest during the copy, and before data is replaced the present data is kept beside the backup
+- Processes and environment variables; values stay hidden until you ask
+- Several Compose files in one folder or below it, alone or together with the general one
+- All other Docker projects on the computer
+
+It runs the Docker on your computer. Deleting volumes is a separate button that names them first.
 
 ## See what fills the disk
 
@@ -115,9 +136,15 @@ The app is not signed, so Windows and macOS warn the first time. On Windows choo
 | SFTP servers | yes, with GVfs | not yet | not yet |
 | Disk health and repair | yes | yes, new | not yet |
 | Git page | yes, needs Git | yes, needs Git | yes, needs Git |
+| Docker page | yes, needs Docker Compose | yes, untested | yes, untested |
+| Default file manager | yes | yes, untested | not possible |
 
 > [!NOTE]
 > This is an early version, tested mostly on Linux. Try it on files you have a copy of.
+
+### As the default file manager
+
+Open the menu with the sliders and turn on **Default file manager**. Folders then open in Pro File, and so does *Show in folder* in browsers. If your earlier file manager is still running, log out and in once. Turning it off brings the earlier default back. The window in which a browser lets you choose a file to upload belongs to your desktop and stays as it is.
 
 The app goes online only when you ask it to: for servers, Git, and *Check for updates* on the page *About Pro File*, which can also check once a day.
 
@@ -174,7 +201,8 @@ All logic is in Rust; the window is plain JavaScript without a framework.
 ```sh
 cargo test
 
-# The window, with real mouse and keyboard events in headless Chrome (needs node 22 and ImageMagick)
+# The window, with real mouse and keyboard events in headless Chrome (needs node 22, ImageMagick and ffmpeg;
+# the Docker checks run only where Docker and a small image are present)
 cargo build -p pro-file-files --example bridge
 node app/tests/ui.mjs target/debug/examples/bridge /an/empty/folder
 ```

@@ -11,12 +11,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::backups::Prepared;
+use crate::desktop::{self, Show};
 use crate::error::{At, Code, Failure, Result};
 use crate::ops::{self, Control, OnConflict, Transfer, check_name, check_not_inside, rename_new};
 use crate::text::Needle;
 use crate::trashcan::{self, Trashed};
 use crate::{
-    Item, Picture, free_name, list, path_of, places, preview, search, server, tags, token_of,
+    Item, Picture, covers, free_name, list, path_of, places, preview, search, server, tags,
+    token_of,
 };
 
 type Send_ = dyn Fn(Value) + Send + Sync;
@@ -50,13 +52,25 @@ struct Inner {
     git: AtomicU64,
     watcher: Mutex<Option<(RecommendedWatcher, HashSet<PathBuf>)>>,
     decoding: Gate,
-    first: Mutex<Option<PathBuf>>,
+    drawing: Gate,
+    /// What to show first, until the window has asked for it.
+    first: Mutex<First>,
     prepared: Mutex<Option<Prepared>>,
+    docker: crate::docker::Runs,
+    /// Kept while this program answers calls that are meant for a file manager.
+    #[cfg(target_os = "linux")]
+    calls: Mutex<Option<zbus::blocking::Connection>>,
+}
+
+#[derive(Default)]
+struct First {
+    show: Option<Show>,
+    asked: bool,
 }
 
 /// Lets a few callers through at a time.
-#[derive(Default)]
 struct Gate {
+    room: usize,
     inside: Mutex<usize>,
     left: Condvar,
 }
@@ -64,11 +78,17 @@ struct Gate {
 struct Turn<'a>(&'a Gate);
 
 impl Gate {
-    const ROOM: usize = 3;
+    fn new(room: usize) -> Self {
+        Self {
+            room,
+            inside: Mutex::default(),
+            left: Condvar::new(),
+        }
+    }
 
     fn enter(&self) -> Turn<'_> {
         let mut inside = self.inside.lock().unwrap();
-        while *inside >= Self::ROOM {
+        while *inside >= self.room {
             inside = self.left.wait(inside).unwrap();
         }
         *inside += 1;
@@ -83,7 +103,7 @@ impl Drop for Turn<'_> {
     }
 }
 
-fn decode_url(text: &str) -> String {
+pub(crate) fn decode_bytes(text: &str) -> Vec<u8> {
     let b = text.as_bytes();
     let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
     while i < b.len() {
@@ -94,7 +114,7 @@ fn decode_url(text: &str) -> String {
         out.push(hex.unwrap_or(b[i]));
         i += if hex.is_some() { 3 } else { 1 };
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// The one door between the window and the file system.
@@ -153,6 +173,27 @@ struct Named {
 }
 
 #[derive(Deserialize)]
+struct NewFile {
+    path: String,
+    name: String,
+    /// A file to start from. Without it the new one is empty.
+    from: Option<String>,
+}
+
+/// The files in the user's folder for templates, as other file managers offer them.
+fn templates() -> Vec<Item> {
+    let dir = dirs::template_dir().filter(|dir| Some(dir) != dirs::home_dir().as_ref());
+    let mut items = dir.and_then(|dir| list(&dir).ok()).unwrap_or_default();
+    items.retain(|i| i.kind == crate::ItemKind::File && !i.hidden);
+    items.truncate(30);
+    items
+}
+
+fn tokens(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|p| token_of(p)).collect()
+}
+
+#[derive(Deserialize)]
 struct Find {
     path: String,
     text: String,
@@ -208,9 +249,14 @@ impl App {
             looks: Mutex::default(),
             git: AtomicU64::new(0),
             watcher: Mutex::new(None),
-            decoding: Gate::default(),
+            // Decoding a photo takes much memory, and drawing a film much time.
+            decoding: Gate::new(3),
+            drawing: Gate::new(1),
             first: Mutex::default(),
             prepared: Mutex::default(),
+            docker: Default::default(),
+            #[cfg(target_os = "linux")]
+            calls: Mutex::default(),
         }));
         app.start_watching();
         app
@@ -222,11 +268,19 @@ impl App {
             "start" => {
                 // A window that starts again has forgotten its old ones.
                 self.0.looks.lock().unwrap().clear();
+                self.stop_watching_docker();
+                let show = {
+                    let mut first = self.0.first.lock().unwrap();
+                    first.asked = true;
+                    first.show.clone().unwrap_or_default()
+                };
+                let dir = Some(&show.dir).filter(|dir| !dir.as_os_str().is_empty());
                 answer(json!({
-                "platform": std::env::consts::OS,
-                "version": env!("CARGO_PKG_VERSION"),
-                "places": places::places(),
-                "first": self.0.first.lock().unwrap().as_deref().map(token_of),
+                    "platform": std::env::consts::OS,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "places": places::places(),
+                    "first": dir.map(|dir| token_of(dir)),
+                    "select": tokens(&show.select),
                 }))
             }
             "disks" => {
@@ -253,6 +307,26 @@ impl App {
                 }
                 answer(tags::find(&args::<Color>(input)?.color))
             }
+            "tag_own" => answer(tags::own()),
+            "tag_make" => answer(tags::make(args(input)?)?),
+            "tag_forget" => {
+                #[derive(Deserialize)]
+                struct Name {
+                    name: String,
+                }
+                answer(tags::forget(&args::<Name>(input)?.name)?)
+            }
+            "covers" => answer(covers::able()),
+            "default" => answer(desktop::look()),
+            "default_set" => {
+                #[derive(Deserialize)]
+                struct Wish {
+                    on: bool,
+                }
+                desktop::set(args::<Wish>(input)?.on)?;
+                self.answer_calls();
+                answer(desktop::look())
+            }
             "health_all" => self.health_all(),
             "health" => self.health(&args::<Device>(input)?.device),
             "health_check" => self.health_check(&args::<Device>(input)?.device),
@@ -271,6 +345,8 @@ impl App {
             "text" => answer(preview::text(&path_of(&args::<At1>(input)?.path)?)?),
             "search" => self.search(args(input)?),
             "new_folder" => self.new_folder(args(input)?),
+            "new_file" => self.new_file(args(input)?),
+            "templates" => answer(templates()),
             "rename" => self.rename(args(input)?),
             "conflicts" => self.conflicts(args(input)?),
             "transfer" => self.transfer(args(input)?),
@@ -289,7 +365,9 @@ impl App {
             "terminal" => answer(places::open_terminal(&path_of(&args::<At1>(input)?.path)?)?),
             _ if name.starts_with("look_") => self.insight(name, input),
             _ if name.starts_with("backup_") => self.backup(name, input),
+            _ if name.starts_with("batch_") => self.batch(name, input),
             _ if name.starts_with("git_") => self.git_page(name, input),
+            _ if name.starts_with("docker_") => self.docker(name, input),
             // Only this address, whatever the window asks for.
             "site" => {
                 let page = format!(
@@ -311,19 +389,51 @@ impl App {
     /// Answers `/<token>?edge=<pixels>`, the address used in the window's images.
     pub fn picture(&self, address: &str) -> Result<Picture> {
         let (path, query) = address.split_once('?').unwrap_or((address, ""));
-        let token = decode_url(path.trim_start_matches('/'));
+        let token = decode_bytes(path.trim_start_matches('/'));
+        let path = path_of(&String::from_utf8_lossy(&token))?;
         let edge = query
             .split('&')
             .find_map(|part| part.strip_prefix("edge=")?.parse().ok())
             .unwrap_or(128u32);
-        // Decoding a photo takes much memory, so only a few at once.
-        let _turn = self.0.decoding.enter();
-        preview::picture(&path_of(&token)?, edge.clamp(16, 2400), &self.0.cache)
+        let gate = match covers::kind(&path) {
+            Some(_) => &self.0.drawing,
+            None => &self.0.decoding,
+        };
+        let _turn = gate.enter();
+        preview::picture(&path, edge.clamp(16, 2400), &self.0.cache)
     }
 
-    /// The folder to show first, for example from the command line.
-    pub fn open_at(&self, dir: Option<PathBuf>) {
-        *self.0.first.lock().unwrap() = dir;
+    /// Shows a folder, or files in it: at first when the window is still starting,
+    /// for example for the command line, and otherwise now.
+    pub fn show(&self, show: Show) {
+        let mut first = self.0.first.lock().unwrap();
+        if first.asked {
+            drop(first);
+            self.send(json!({
+                "type": "show", "path": token_of(&show.dir), "select": tokens(&show.select),
+            }));
+        } else {
+            first.show = Some(show);
+        }
+    }
+
+    /// Lets other programs show files here, when this is the default for folders.
+    /// Takes a moment, so not on the UI thread.
+    pub fn answer_calls(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut calls = self.0.calls.lock().unwrap();
+            if !desktop::look().on {
+                *calls = None;
+            } else if calls.is_none() {
+                let app = Arc::downgrade(&self.0);
+                *calls = desktop::answer_calls(move |show| {
+                    if let Some(app) = app.upgrade() {
+                        Self(app).show(show);
+                    }
+                });
+            }
+        }
     }
 
     pub(crate) fn looks(&self) -> &Mutex<HashSet<u64>> {
@@ -332,6 +442,10 @@ impl App {
 
     pub(crate) fn git_turn(&self) -> &AtomicU64 {
         &self.0.git
+    }
+
+    pub(crate) fn docker_runs(&self) -> &crate::docker::Runs {
+        &self.0.docker
     }
 
     pub(crate) fn prepared(&self) -> &Mutex<Option<Prepared>> {
@@ -420,6 +534,25 @@ impl App {
         let path = free_name(&dir.join(&input.name));
         fs::create_dir(&path).at(&path)?;
         self.remember("new-folder", vec![Undo::Created(vec![path.clone()])]);
+        answer(token_of(&path))
+    }
+
+    fn new_file(&self, input: NewFile) -> Result<Value> {
+        let dir = path_of(&input.path)?;
+        check_name(&dir, &input.name)?;
+        let path = free_name(&dir.join(&input.name));
+        let mut file = fs::File::create_new(&path).at(&path)?;
+        if let Some(from) = &input.from {
+            let from = path_of(from)?;
+            let filled = fs::File::open(&from)
+                .and_then(|mut from| std::io::copy(&mut from, &mut file))
+                .at(&from);
+            if let Err(error) = filled {
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
+        }
+        self.remember("new-file", vec![Undo::Created(vec![path.clone()])]);
         answer(token_of(&path))
     }
 

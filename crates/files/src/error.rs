@@ -27,6 +27,8 @@ pub enum Code {
     /// The disk that belongs there is not connected.
     NoDisk,
     NoFolder,
+    /// The folder has to be on another disk.
+    OtherDisk,
     /// Source and destination lie inside each other.
     Overlap,
     /// The destination was never set up for this backup.
@@ -61,6 +63,18 @@ pub enum Code {
     /// The project has no server to send to.
     NoRemote,
     BadBranchName,
+    /// Docker is not installed.
+    NoDocker,
+    /// Docker is there without its Compose part.
+    NoCompose,
+    /// Docker's service does not answer.
+    DockerOff,
+    /// This person may not talk to Docker.
+    DockerDenied,
+    /// `detail` has Docker's own words.
+    DockerFailed,
+    /// Neither the new nor the old data could be written. `path` holds the old.
+    VolumeBroken,
     DiskStuck,
     DiskLost,
     Cancelled,

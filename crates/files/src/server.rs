@@ -215,6 +215,7 @@ mod system {
             .filter_map(|entry| {
                 Some(Disk {
                     name: name_of(entry.file_name().to_str()?)?,
+                    id: None,
                     device: None,
                     eject: true,
                     path: Some(token_of(&entry.path())),

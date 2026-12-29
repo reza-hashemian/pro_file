@@ -3641,6 +3641,7 @@ dependencies = [
  "blake3",
  "dirs 6.0.0",
  "encoding_rs",
+ "flate2",
  "fs4",
  "image",
  "libc",
@@ -3654,7 +3655,9 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "trash",
+ "windows 0.61.3",
  "xattr",
+ "zbus",
 ]
 
 [[package]]

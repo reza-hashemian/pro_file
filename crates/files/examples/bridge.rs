@@ -50,7 +50,10 @@ fn main() {
             .unwrap()
             .retain(|l| l.send(event.to_string()).is_ok());
     });
-    app.open_at(first);
+    if let Some(show) = first.and_then(|dir| pro_file_files::read_address(dir.as_ref())) {
+        app.show(show);
+    }
+    app.answer_calls();
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     println!("http://{}/", server.local_addr().unwrap());
     for stream in server.incoming().flatten() {

@@ -37,6 +37,8 @@ pub fn places() -> Vec<Place> {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Disk {
     pub name: String,
+    /// Names the disk itself, wherever it is mounted: `uuid:…` where the system tells.
+    pub id: Option<String>,
     /// What `mount`, `unmount` and the health page need. `None` where there is none.
     pub device: Option<String>,
     /// It can be mounted and ejected from here.
@@ -63,7 +65,12 @@ fn with_space(mut disk: Disk, at: Option<&Path>) -> Disk {
 #[cfg(target_os = "linux")]
 pub fn disks() -> Vec<Disk> {
     let output = Command::new("lsblk")
-        .args(["-J", "-b", "-o", "PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,TYPE"])
+        .args([
+            "-J",
+            "-b",
+            "-o",
+            "PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,TYPE,UUID",
+        ])
         .output();
     let Ok(output) = output else {
         return Vec::new();
@@ -114,8 +121,10 @@ fn parse_lsblk(json: &[u8]) -> Vec<(Disk, Option<PathBuf>)> {
             "" => device.trim_start_matches("/dev/").to_owned(),
             _ => label,
         };
+        let id = node["uuid"].as_str().filter(|id| !id.is_empty());
         let disk = Disk {
             name,
+            id: id.map(|id| format!("uuid:{id}")),
             device: Some(device),
             eject: !system,
             path: None,
@@ -157,8 +166,11 @@ pub fn disks() -> Vec<Disk> {
             } else {
                 at == Path::new("/")
             };
+            // Letters move from disk to disk. The name and the size stay.
+            let id = format!("label:{name}:{}", d.total_space());
             let disk = Disk {
                 name,
+                id: Some(id),
                 device: cfg!(windows).then_some(letter),
                 eject: false,
                 path: None,
@@ -213,8 +225,15 @@ pub fn open_terminal(dir: &Path) -> Result<()> {
             ("xterm", &[]),
         ]
     };
+    start_first(dir, candidates, &[])
+}
+
+/// Starts the first of these programs that is installed.
+fn start_first(dir: &Path, candidates: &[(&str, &[&str])], words: &[&str]) -> Result<()> {
     for (program, args) in candidates {
-        if let Ok(mut child) = Command::new(program).args(*args).current_dir(dir).spawn() {
+        let mut command = Command::new(program);
+        command.args(*args).args(words).current_dir(dir);
+        if let Ok(mut child) = command.spawn() {
             // Collected when it ends, so no zombie process stays behind.
             std::thread::spawn(move || child.wait());
             return Ok(());
@@ -225,6 +244,31 @@ pub fn open_terminal(dir: &Path) -> Result<()> {
         dir,
         "no terminal program found",
     ))
+}
+
+/// Opens a terminal that runs one program, such as a shell inside a container.
+pub(crate) fn run_in_terminal(dir: &Path, words: &[&str]) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        let quoted = words
+            .iter()
+            .map(|w| format!("'{}'", w.replace('\'', "'\\''")));
+        let line = quoted.collect::<Vec<_>>().join(" ");
+        let line = line.replace('\\', "\\\\").replace('"', "\\\"");
+        let script =
+            format!("tell application \"Terminal\"\nactivate\ndo script \"{line}\"\nend tell");
+        return start_first(dir, &[("osascript", &["-e", &script])], &[]);
+    }
+    if cfg!(windows) {
+        let candidates: &[(&str, &[&str])] = &[("wt", &["-d", "."]), ("cmd", &["/c", "start", ""])];
+        return start_first(dir, candidates, words);
+    }
+    let candidates: &[(&str, &[&str])] = &[
+        ("x-terminal-emulator", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("konsole", &["-e"]),
+        ("xterm", &["-e"]),
+    ];
+    start_first(dir, candidates, words)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -239,11 +283,13 @@ mod tests {
             {"path":"/dev/sda1","label":null,"fstype":"vfat","size":1,"mountpoints":["/boot/efi"],"type":"part"},
             {"path":"/dev/sda2","label":null,"fstype":"ext4","size":8,"mountpoints":["/var/snap","/"],"type":"part"}]},
           {"path":"/dev/sdb","label":null,"fstype":null,"size":7,"mountpoints":[null],"type":"disk","children":[
-            {"path":"/dev/sdb2","label":"BackUp","fstype":"ntfs","size":7,"mountpoints":[null],"type":"part"}]}]}"#;
+            {"path":"/dev/sdb2","label":"Stick","fstype":"ntfs","size":7,"mountpoints":[null],"type":"part","uuid":"AB12"}]}]}"#;
         let disks = parse_lsblk(json);
         assert_eq!(disks.len(), 2);
         assert!(disks[0].0.system && disks[0].1.as_deref() == Some(Path::new("/")));
-        assert_eq!((disks[1].0.name.as_str(), &disks[1].1), ("BackUp", &None));
+        assert_eq!(disks[1].0.id.as_deref(), Some("uuid:AB12"));
+        assert_eq!(disks[0].0.id, None);
+        assert_eq!((disks[1].0.name.as_str(), &disks[1].1), ("Stick", &None));
     }
 
     #[test]

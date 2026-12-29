@@ -1,6 +1,8 @@
 //! The backup page: rules files kept for the window, plans, runs, and the rule tester.
 
-use pro_file_rules::{Config, ConfigError, Decision, Rules, Why, decide, encrypt, rules_for};
+use pro_file_rules::{
+    Config, ConfigError, Decision, Rules, Why, change, decide, encrypt, rules_for,
+};
 use pro_file_sync::{
     self as sync, Action, Brake, Destination, Issue, IssueKind, Options, Plan, Refusal, Worker,
 };
@@ -38,6 +40,14 @@ pub struct Save {
     /// Missing for a new one.
     id: Option<String>,
     text: String,
+}
+
+/// Rules as the pages with boxes to tick show them, and what they became there.
+#[derive(Deserialize)]
+pub struct Edit {
+    text: String,
+    /// Missing to only read them.
+    rules: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -148,15 +158,19 @@ fn parse(text: &str) -> Result<Arc<Rules>> {
 
 /// Where the rules files live. They are plain files, so they can also be edited by hand
 /// and used with the command line tool.
-struct Shelf(PathBuf);
+pub(crate) struct Shelf(PathBuf);
 
 impl Shelf {
-    fn open() -> Self {
-        let base = dirs::config_dir().unwrap_or_else(std::env::temp_dir);
-        Self(base.join("pro-file/backups"))
+    pub(crate) fn open() -> Self {
+        Self::named("backups")
     }
 
-    fn file(&self, id: &str, ending: &str) -> Result<PathBuf> {
+    pub(crate) fn named(name: &str) -> Self {
+        let base = dirs::config_dir().unwrap_or_else(std::env::temp_dir);
+        Self(base.join("pro-file").join(name))
+    }
+
+    pub(crate) fn file(&self, id: &str, ending: &str) -> Result<PathBuf> {
         let plain = !id.is_empty()
             && !id.starts_with('.')
             && !id.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control());
@@ -166,53 +180,56 @@ impl Shelf {
         Ok(self.0.join(format!("{id}.{ending}")))
     }
 
-    fn text(&self, id: &str) -> Result<String> {
+    pub(crate) fn text(&self, id: &str) -> Result<String> {
         let path = self.file(id, "toml")?;
         fs::read_to_string(&path).at(&path)
     }
 
-    fn ids(&self) -> Vec<String> {
+    pub(crate) fn ids(&self, ending: &str) -> Vec<String> {
         let mut ids: Vec<String> = fs::read_dir(&self.0)
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".toml")?.to_owned()))
-            .filter(|id| self.file(id, "toml").is_ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let id = name.strip_suffix(ending)?.strip_suffix('.')?;
+                Some(id.to_owned())
+            })
+            .filter(|id| self.file(id, ending).is_ok())
             .collect();
         ids.sort();
         ids
     }
 
     /// Never leaves half a file behind.
-    fn write(&self, path: &Path, text: &str) -> Result<()> {
+    pub(crate) fn write(&self, path: &Path, text: &str) -> Result<()> {
         fs::create_dir_all(&self.0).at(&self.0)?;
         let part = path.with_extension("part");
         fs::write(&part, text).at(&part)?;
         fs::rename(&part, path).at(path)
     }
 
-    fn save(&self, id: Option<String>, text: &str) -> Result<String> {
+    /// An id made of the name, which no other file has yet.
+    pub(crate) fn free_id(&self, name: &str, ending: &str) -> String {
+        let plain: String = name
+            .trim()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .take(60)
+            .collect();
+        let taken = self.ids(ending);
+        (1..)
+            .map(|n| match n {
+                1 => plain.clone(),
+                n => format!("{plain}-{n}"),
+            })
+            .find(|id| !taken.contains(id))
+            .expect("endless")
+    }
+
+    pub(crate) fn save(&self, id: Option<String>, text: &str) -> Result<String> {
         let rules = parse(text)?;
-        let id = match id {
-            Some(id) => id,
-            None => {
-                let name = &rules.config().name;
-                let plain: String = name
-                    .trim()
-                    .chars()
-                    .map(|c| if c.is_alphanumeric() { c } else { '-' })
-                    .take(60)
-                    .collect();
-                let taken = self.ids();
-                (1..)
-                    .map(|n| match n {
-                        1 => plain.clone(),
-                        n => format!("{plain}-{n}"),
-                    })
-                    .find(|id| !taken.contains(id))
-                    .expect("endless")
-            }
-        };
+        let id = id.unwrap_or_else(|| self.free_id(&rules.config().name, "toml"));
         self.write(&self.file(&id, "toml")?, text)?;
         Ok(id)
     }
@@ -253,7 +270,7 @@ impl Shelf {
 }
 
 /// Shows a run in the window, and carries its pause and cancel buttons to the engine.
-struct Meter {
+pub(crate) struct Meter {
     app: App,
     control: Arc<Control>,
     base: Value,
@@ -261,7 +278,16 @@ struct Meter {
 }
 
 impl Meter {
-    fn tell(&self, change: impl FnOnce(&mut Progress)) {
+    pub(crate) fn new(app: App, control: Arc<Control>, base: Value) -> Self {
+        Self {
+            app,
+            control,
+            base,
+            now: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn tell(&self, change: impl FnOnce(&mut Progress)) {
         let mut now = self.now.lock().unwrap();
         change(&mut now.0);
         let last = now.0.files == now.0.total_files;
@@ -276,8 +302,30 @@ impl Meter {
         ));
     }
 
-    fn count(&self, done: usize, total: usize) {
+    pub(crate) fn count(&self, done: usize, total: usize) {
         self.tell(|p| (p.files, p.total_files) = (done as u64, total as u64));
+    }
+
+    /// Runs a plan and shows how far it is.
+    pub(crate) fn carry_out(
+        &self,
+        plan: &Plan,
+        rules: &Arc<Rules>,
+        dest: &mut Destination,
+        worker: &mut Worker,
+    ) -> Result<sync::Report> {
+        let report = sync::execute(plan, rules, dest, worker, &mut |e| {
+            self.tell(|p| {
+                *p = Progress {
+                    bytes: e.bytes_done,
+                    total_bytes: e.bytes_total,
+                    files: e.done as u64,
+                    total_files: e.total as u64,
+                    current: e.path.to_string_lossy().into_owned(),
+                }
+            });
+        })?;
+        Ok(report)
     }
 }
 
@@ -293,7 +341,7 @@ impl Brake for Meter {
     }
 }
 
-fn with(base: &Value, more: Value) -> Value {
+pub(crate) fn with(base: &Value, more: Value) -> Value {
     let mut all = base.clone();
     for (key, value) in more.as_object().into_iter().flatten() {
         all[key] = value.clone();
@@ -325,7 +373,7 @@ fn issues<'a>(all: impl Iterator<Item = &'a Issue>) -> Value {
 }
 
 /// Only a person can know whether this file matters.
-fn is_question(issue: &Issue) -> bool {
+pub(crate) fn is_question(issue: &Issue) -> bool {
     matches!(
         issue.kind,
         IssueKind::IgnoredButUnique | IssueKind::NeedsDecision
@@ -363,7 +411,7 @@ fn summary(plan: &Plan) -> Value {
     })
 }
 
-fn seconds() -> u64 {
+pub(crate) fn seconds() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(0, |d| d.as_secs())
 }
@@ -377,7 +425,7 @@ impl App {
         let shelf = Shelf::open();
         match name {
             "backup_list" => {
-                let ids = shelf.ids().into_iter();
+                let ids = shelf.ids("toml").into_iter();
                 answer(ids.map(|id| shelf.entry(id)).collect::<Vec<_>>())
             }
             "backup_text" => answer(shelf.text(&args::<Id>(input)?.id)?),
@@ -386,6 +434,7 @@ impl App {
                 let (source, to) = (path_of(&draft.source)?, path_of(&draft.to)?);
                 answer(rules_for(&draft.name, &source, &to))
             }
+            "backup_edit" => edit_rules(&args(input)?),
             "backup_save" => {
                 let save: Save = args(input)?;
                 self.drop_plan();
@@ -461,12 +510,7 @@ impl App {
     ) -> Result<Value> {
         let (id, control) = self.new_job();
         let base = json!({ "type": "job", "id": id, "label": label, "count": 1 });
-        let meter = Arc::new(Meter {
-            app: self.clone(),
-            control: control.clone(),
-            base: base.clone(),
-            now: Mutex::default(),
-        });
+        let meter = Arc::new(Meter::new(self.clone(), control.clone(), base.clone()));
         let (app, backup) = (self.clone(), backup.to_owned());
         std::thread::spawn(move || {
             meter.tell(|_| {});
@@ -530,23 +574,7 @@ impl App {
         let stall = Duration::from_secs(ready.rules.config().safety.stall_seconds);
         let id = ready.id.clone();
         self.backup_job("backup", &id, stall, move |_, worker, meter| {
-            let report = sync::execute(
-                &ready.plan,
-                &ready.rules,
-                &mut ready.dest,
-                worker,
-                &mut |e| {
-                    meter.tell(|p| {
-                        *p = Progress {
-                            bytes: e.bytes_done,
-                            total_bytes: e.bytes_total,
-                            files: e.done as u64,
-                            total_files: e.total as u64,
-                            current: e.path.to_string_lossy().into_owned(),
-                        }
-                    });
-                },
-            )?;
+            let report = meter.carry_out(&ready.plan, &ready.rules, &mut ready.dest, worker)?;
             let result = json!({
                 "time": seconds(), "complete": report.is_complete(),
                 "copied": report.copied, "bytes": report.copied_bytes,
@@ -604,6 +632,28 @@ impl App {
             }))
         })
     }
+}
+
+/// The text, and what it says in parts. Paths are written as the window writes them.
+fn edit_rules(input: &Edit) -> Result<Value> {
+    let bad = |e| Failure::new(Code::BadRequest, Path::new(""), e);
+    let mut text = input.text.clone();
+    if let Some(rules) = &input.rules {
+        let mut config: Config = serde_json::from_value(rules.clone()).map_err(bad)?;
+        config.source = path_of(&config.source.to_string_lossy())?;
+        if config.destination.disk.is_none() {
+            config.destination.path = path_of(&config.destination.path.to_string_lossy())?;
+        }
+        text = change(&text, &config)?;
+    }
+    let rules = parse(&text)?;
+    let config = rules.config();
+    let mut shown = serde_json::to_value(config).map_err(bad)?;
+    shown["source"] = token_of(&config.source).into();
+    if config.destination.disk.is_none() {
+        shown["destination"]["path"] = token_of(&config.destination.path).into();
+    }
+    Ok(json!({ "text": text, "rules": shown }))
 }
 
 /// Which rule decides about one file, also for rules that are not saved yet.

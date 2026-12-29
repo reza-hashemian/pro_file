@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 
+use crate::covers::{self, Failed};
 use crate::error::{At, Code, Failure, Result};
 
 const TEXT_LIMIT: u64 = 256 * 1024;
@@ -75,7 +76,11 @@ pub fn picture(path: &Path, edge: u32, cache: &Path) -> Result<Picture> {
         copy::mtime_ns(&meta)
     );
     let cached: PathBuf = cache.join(blake3::hash(key.as_bytes()).to_hex().as_str());
+    let bad = |e: image::ImageError| Failure::new(Code::Other, path, e);
     if let Ok(bytes) = fs::read(&cached) {
+        if bytes.is_empty() {
+            return Err(Failure::new(Code::Other, path, "has no cover"));
+        }
         let mime = if bytes.starts_with(b"\x89PNG") {
             "image/png"
         } else {
@@ -83,7 +88,20 @@ pub fn picture(path: &Path, edge: u32, cache: &Path) -> Result<Picture> {
         };
         return Ok(Picture { mime, bytes });
     }
-    let bad = |e: image::ImageError| Failure::new(Code::Other, path, e);
+    if let Some(kind) = covers::kind(path) {
+        drop(file);
+        let _ = fs::create_dir_all(cache);
+        return match covers::draw(path, kind, edge, &cached) {
+            Ok(image) => store(shrink(image, edge), &cached).map_err(bad),
+            Err(why) => {
+                if matches!(why, Failed::Unreadable) {
+                    // Remembered, or every look at the folder would try again.
+                    let _ = fs::write(&cached, []);
+                }
+                Err(Failure::new(Code::Other, path, "has no cover"))
+            }
+        };
+    }
     file.rewind().at(path)?;
     let mut reader = image::ImageReader::new(BufReader::new(file))
         .with_guessed_format()
@@ -93,11 +111,22 @@ pub fn picture(path: &Path, edge: u32, cache: &Path) -> Result<Picture> {
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(bad)?;
     let turn = image::ImageDecoder::orientation(&mut decoder).map_err(bad)?;
-    let mut image = image::DynamicImage::from_decoder(decoder).map_err(bad)?;
-    if image.width() > edge || image.height() > edge {
-        image = image.thumbnail(edge, edge);
-    }
+    let mut image = shrink(
+        image::DynamicImage::from_decoder(decoder).map_err(bad)?,
+        edge,
+    );
     image.apply_orientation(turn);
+    store(image, &cached).map_err(bad)
+}
+
+fn shrink(image: image::DynamicImage, edge: u32) -> image::DynamicImage {
+    if image.width() > edge || image.height() > edge {
+        return image.thumbnail(edge, edge);
+    }
+    image
+}
+
+fn store(mut image: image::DynamicImage, cached: &Path) -> image::ImageResult<Picture> {
     let (mime, format) = if image.color().has_alpha() {
         ("image/png", image::ImageFormat::Png)
     } else {
@@ -107,11 +136,10 @@ pub fn picture(path: &Path, edge: u32, cache: &Path) -> Result<Picture> {
         image = image.to_rgb8().into();
     }
     let mut bytes = Vec::new();
-    image
-        .write_to(&mut Cursor::new(&mut bytes), format)
-        .map_err(bad)?;
+    image.write_to(&mut Cursor::new(&mut bytes), format)?;
     // The cache only saves time; without it everything still works.
-    let _ = fs::create_dir_all(cache).and_then(|()| fs::write(&cached, &bytes));
+    let _ = fs::create_dir_all(cached.parent().unwrap_or(cached))
+        .and_then(|()| fs::write(cached, &bytes));
     Ok(Picture { mime, bytes })
 }
 

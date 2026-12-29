@@ -9,8 +9,14 @@ export function el(tag, props = {}, ...children) {
     else if (key in node && key !== 'role') node[key] = value;
     else node.setAttribute(key, value === true ? '' : value);
   }
-  node.append(...children.flat().filter(c => c != null && c !== false));
+  node.append(...children.flat(Infinity).filter(c => c != null && c !== false));
   return node;
+}
+
+/** Runs when a field is left for another place in this window. Going to another
+ * window is not leaving it, and changing the keyboard layout looks the same here. */
+export function onLeave(input, run) {
+  input.addEventListener('blur', () => { if (document.activeElement !== input) run(); });
 }
 
 export const $ = selector => document.querySelector(selector);

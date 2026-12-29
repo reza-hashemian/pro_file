@@ -6,17 +6,21 @@ import { t, size, date, errorText } from './i18n.js';
 import { ask, showError, toast } from './dialogs.js';
 import { openPage, reveal } from './panel.js';
 import { nameOf as diskName } from './sidebar.js';
-import { baseName, isInside } from './paths.js';
+import { baseName, isInside, joined } from './paths.js';
+import { choose, pathField } from './chooser.js';
+import { showRules } from './rules.js';
+import { listDraft, listForm, listRow, listsArrived, newList } from './lists.js';
 
 let page = null; // { body, view, … } while the page is open.
 let actions = { go() {}, disks: () => [], home: () => '/' };
 /* Typed rules survive a closed page until they are saved or thrown away. */
-let draft = null; // { id, text }
+let draft = null; // { id, text, step?, fresh?, raw? }
 
 export const setBackupActions = next => { actions = next; };
 
-const path = text => el('bdi', { dir: 'ltr' }, text);
-const button = (label, onclick, style = '', off = false) => el(`button.btn${style}`, { onclick, disabled: off }, t(label));
+export const pageNow = () => page;
+export const path = text => el('bdi', { dir: 'ltr' }, text);
+export const button = (label, onclick, style = '', off = false) => el(`button.btn${style}`, { onclick, disabled: off }, t(label));
 
 function open(view) {
   const body = el('div.health.backup');
@@ -30,18 +34,20 @@ function open(view) {
   return mine;
 }
 
-const fill = (...parts) => page?.body.replaceChildren(...parts.flat().filter(Boolean));
+export const fill = (...parts) => page?.body.replaceChildren(...parts.flat(2).filter(Boolean));
 
 /** What a person can do about it, with the technical text only where it helps. */
-function problem(failure) {
+export function problem(failure) {
   const technical = ['bad-rules', 'bad-backup', 'other-backup'].includes(failure.code);
   return el('div.problem', {}, el('b', {}, errorText(failure)), technical && el('pre', { dir: 'ltr' }, failure.detail));
 }
 
 /* ---------- the list ---------- */
 
-/** When the disk of a backup is connected: offers its plan, starts nothing. */
+/** When a disk is connected. Lists may start by themselves, since the person said so.
+ * For a single backup its plan is offered and nothing starts. */
 export async function disksArrived(paths) {
+  if (await listsArrived(paths)) return;
   const all = await call('backup_list').catch(() => []);
   const one = all.find(b => b.ready && !b.problem && paths.some(p => isInside(b.to, p)));
   if (one) toast(t('b-arrived', { name: one.name }), { label: t('b-plan'), stay: 30000, run: () => plan(one.id, one.name) });
@@ -50,28 +56,38 @@ export async function disksArrived(paths) {
 export async function openBackups() {
   if (page) return reveal(page.shown);
   const mine = open('list');
-  if (draft) return edit(draft.id, draft.text);
+  if (draft) return edit(draft);
+  if (listDraft()) return listForm();
   await showList(mine);
 }
 
-async function showList(mine = page) {
+/** The list itself, also when another page of the backups is open. */
+export async function backupHome() {
+  await openBackups();
+  if (page && !draft && !listDraft()) showList();
+}
+
+export async function showList(mine = page) {
   if (!mine) return;
   mine.view = 'list';
-  let all;
+  let all, lists;
   try {
-    all = await call('backup_list');
+    [all, lists] = await Promise.all([call('backup_list'), call('batch_list')]);
   } catch (error) {
     return fill(problem(error));
   }
   if (page !== mine || mine.view !== 'list') return;
   const upload = el('input', { type: 'file', accept: '.toml,.txt', hidden: true, onchange: async () => {
     const [file] = upload.files;
-    if (file) edit(null, await file.text());
+    if (file) edit({ id: null, text: await file.text() });
   } });
   fill(
     all.length ? all.map(row) : el('p.wait', {}, t('b-none')),
     upload,
     el('div.acts', {}, button('b-upload', () => upload.click()), button('b-new', () => form(), all.length ? '' : '.main')),
+    el('h4', {}, t('l-title')),
+    lists.length ? lists.map(listRow) : el('p.hint', {}, t('l-none')),
+    el('div.acts', {}, button('l-new', newList)),
   );
 }
 
@@ -116,10 +132,11 @@ async function forget({ id, name }) {
 
 async function restore({ id, name }) {
   const places = [{ label: t('home'), path: actions.home() }, ...actions.disks().filter(d => d.path && !d.system).map(d => ({ label: diskName(d), path: d.path }))];
-  const to = await ask({
+  let to = await ask({
     title: t('b-restore-title', { name }), text: t('b-restore-text'),
-    buttons: [{ label: t('cancel'), value: null }, ...places.map(p => ({ label: p.label, value: p.path }))],
+    buttons: [{ label: t('cancel'), value: null }, ...places.map(p => ({ label: p.label, value: p.path })), { label: t('c-browse'), value: ':' }],
   });
+  if (to === ':') to = (await choose({ title: t('b-restore-title', { name }), start: actions.home() }))?.path;
   if (!to) return;
   try {
     await call('backup_restore', { id, to });
@@ -191,39 +208,59 @@ export function newBackup(source) {
 
 function form(source = '') {
   page.view = 'new';
-  const field = (label, value, dir) => {
-    const input = el('input', { type: 'text', value, dir });
-    return { input, row: el('label.entry', {}, el('span', {}, t(label)), input) };
-  };
   const other = actions.disks().find(d => d.path && !d.system);
   const place = name => (other ? `${other.path}/Backup/${name}` : '');
-  const from = field('b-source', source, 'ltr');
-  const name = field('b-name', baseName(source), 'auto');
-  const to = field('b-dest', source ? place(baseName(source)) : '', 'ltr');
+  const from = pathField('b-source', source, { start: actions.home });
+  const name = el('input', { type: 'text', dir: 'auto', value: baseName(source) });
+  const to = pathField('b-dest', source ? place(baseName(source)) : '', { start: () => other?.path ?? actions.home(), changed: (folder, picked) => picked && inFolder(folder) });
+  /** A folder that was picked is where the backup goes, not the backup itself. */
+  const inFolder = folder => {
+    const own = name.value.trim();
+    if (own && baseName(folder) !== own) to.input.value = joined(folder, own);
+  };
   // Fills in the rest until the person types there.
-  for (const f of [name, to]) f.input.addEventListener('input', () => { f.typed = true; });
+  for (const input of [name, to.input]) input.addEventListener('input', () => { input.typed = true; });
   from.input.addEventListener('input', () => {
     const last = baseName(from.input.value);
-    if (!name.typed) name.input.value = last;
-    if (!to.typed) to.input.value = last && place(last);
+    if (!name.typed) name.value = last;
+    if (!to.input.typed) to.input.value = last && place(last);
   });
   const note = el('div');
+  const write = () => call('backup_draft', { name: name.value.trim(), source: from.input.value.trim(), to: to.input.value.trim() });
   const make = async () => {
-    let id;
     try {
-      const text = await call('backup_draft', { name: name.input.value.trim(), source: from.input.value.trim(), to: to.input.value.trim() });
-      id = await call('backup_save', { id: null, text });
-      await call('backup_prepare', { id });
+      await create(await write());
     } catch (error) {
-      // Do not leave a broken one in the list; the form still has everything.
-      if (id) await call('backup_remove', { id }).catch(() => {});
-      return note.replaceChildren(problem(error));
+      note.replaceChildren(problem(error));
     }
-    plan(id, name.input.value.trim());
   };
-  fill(el('h4', {}, t('b-new')), from.row, name.row, to.row, el('p', {}, t('b-new-text')), note,
-    el('div.acts', {}, button('cancel', () => showList()), button('b-make', make, '.main')));
+  const choice = async () => {
+    try {
+      const text = await write();
+      await call('backup_edit', { text });
+      edit({ id: null, fresh: true, text, step: 'what' });
+    } catch (error) {
+      note.replaceChildren(problem(error));
+    }
+  };
+  fill(el('h4', {}, t('b-new')), from.row, el('label.entry', {}, el('span', {}, t('b-name')), name), to.row, el('p', {}, t('b-new-text')), note,
+    el('div.acts', {}, button('cancel', () => showList()), button('q-choose', choice), button('b-make', make, '.main')));
   (source ? to : from).input.focus();
+}
+
+/** Saves a new backup, sets its destination up and shows its plan. */
+async function create(text) {
+  const id = await call('backup_save', { id: null, text });
+  try {
+    await call('backup_prepare', { id });
+  } catch (error) {
+    // Do not leave a broken one in the list; the form still has everything.
+    await call('backup_remove', { id }).catch(() => {});
+    throw error;
+  }
+  draft = null;
+  const { rules } = await call('backup_edit', { text });
+  plan(id, rules.name);
 }
 
 async function prepare(id, name) {
@@ -239,50 +276,95 @@ async function prepare(id, name) {
 
 async function editSaved(id) {
   try {
-    edit(id, await call('backup_text', { id }));
+    edit({ id, text: await call('backup_text', { id }) });
   } catch (error) {
     showError(error);
   }
 }
 
-function edit(id, text) {
+/** Shows the rules as pages to tick, or as text when the person wants that or it is broken. */
+async function edit(next) {
   if (!page) return;
-  page.view = 'edit';
-  draft = { id, text };
-  const area = el('textarea', { value: text, dir: 'ltr', 'aria-label': t('b-rules') });
-  area.spellcheck = false;
-  const file = el('input', { type: 'text', dir: 'ltr', placeholder: t('b-test-hint'), 'aria-label': t('b-test') });
+  const mine = page;
+  mine.view = 'edit';
+  draft = next;
+  if (next.raw) return editText();
+  const leave = () => { draft = null; showList(); };
+  const swap = () => { next.raw = true; editText(); };
+  try {
+    await showRules(mine.body, next, {
+      steps: ['where', 'what', 'compare', 'old', 'try'], test: tester,
+      head: rules => [el('div.rules-head', {}, el('h4', {}, t('b-rules'), ' ', el('bdi', {}, rules.name)), el('button.link', { onclick: swap }, t('q-as-text')))],
+      acts: go => [button('cancel', leave), button(next.fresh ? 'b-make' : 'b-save', () => go(async note => {
+        try {
+          if (next.fresh) return await create(next.text);
+          await call('backup_save', { id: next.id, text: next.text });
+          leave();
+        } catch (error) {
+          note.replaceChildren(problem(error));
+        }
+      }), '.main')],
+    });
+  } catch (error) {
+    if (page !== mine || draft !== next) return;
+    next.raw = true;
+    editText(error);
+  }
+}
+
+/** A field that says what happens to a file. `text` gives the newest rules. */
+function tester(rules, source) {
+  const input = el('input', { type: 'text', dir: 'ltr', placeholder: t('b-test-hint'), 'aria-label': t('b-test') });
   const answer = el('div.answer');
-  const note = el('div');
   let latest = 0;
+  let wait;
   const test = async () => {
-    draft.text = area.value;
-    note.replaceChildren();
     const mine = ++latest;
-    if (!file.value.trim()) return answer.replaceChildren();
+    if (!input.value.trim()) return answer.replaceChildren();
     try {
-      const result = await call('backup_test', { text: area.value, file: file.value.trim() });
+      const result = await call('backup_test', { text: rules.text, file: input.value.trim() });
       if (mine === latest) answer.replaceChildren(verdict(result));
     } catch (error) {
       if (mine === latest) answer.replaceChildren(problem(error));
     }
   };
-  let wait;
-  const soon = () => { draft.text = area.value; clearTimeout(wait); wait = setTimeout(test, 150); };
-  area.addEventListener('input', soon);
-  file.addEventListener('input', soon);
+  const soon = () => { clearTimeout(wait); wait = setTimeout(test, 150); };
+  input.addEventListener('input', soon);
+  rules.tested = soon;
+  const pick = async () => {
+    const found = await choose({ title: t('b-test'), start: source?.().source ?? actions.home(), files: true });
+    if (found) { input.value = found.path; test(); }
+  };
+  return [el('h4', {}, t('b-test')), el('div.adder', {}, input, button('c-browse', pick)), answer];
+}
+
+function editText(failure) {
+  const mine = draft;
+  const area = el('textarea', { value: mine.text, dir: 'ltr', 'aria-label': t('b-rules') });
+  area.spellcheck = false;
+  const note = el('div', {}, failure && problem(failure));
+  const test = tester(mine);
+  area.addEventListener('input', () => { mine.text = area.value; note.replaceChildren(); mine.tested(); });
   const save = async () => {
     try {
-      await call('backup_save', { id, text: area.value });
+      if (mine.fresh) return await create(mine.text);
+      await call('backup_save', { id: mine.id, text: mine.text });
     } catch (error) {
       return note.replaceChildren(problem(error));
     }
-    clearTimeout(wait);
     draft = null;
     showList();
   };
-  fill(el('h4', {}, t('b-rules')), area, note, el('h4', {}, t('b-test')), file, answer,
-    el('div.acts', {}, button('cancel', () => { clearTimeout(wait); draft = null; showList(); }), button('b-save', save, '.main')));
+  const swap = async () => {
+    try {
+      await call('backup_edit', { text: mine.text });
+      edit({ ...mine, raw: false });
+    } catch (error) {
+      note.replaceChildren(problem(error));
+    }
+  };
+  fill(el('div.rules-head', {}, el('h4', {}, t('b-rules')), el('button.link', { onclick: swap }, t('q-as-pages'))), area, note, test,
+    el('div.acts', {}, button('cancel', () => { draft = null; showList(); }), button(mine.fresh ? 'b-make' : 'b-save', save, '.main')));
 }
 
 /** The rule that decided, in words. */
@@ -303,7 +385,7 @@ function verdict(result) {
 
 /* ---------- a plan ---------- */
 
-async function plan(id, name, options = {}) {
+export async function plan(id, name, options = {}) {
   if (page) reveal(page.shown);
   else open('plan');
   const mine = page;

@@ -4,16 +4,17 @@ import { call } from './backend.js';
 import { glyph } from './icons.js';
 import { showError } from './dialogs.js';
 import { isInside } from './paths.js';
+import { allTags, dot } from './tags.js';
 
 export const TRASH = 'trash:';
 export const TAG = 'tag:';
-export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'];
 let places = [];
 let disks = [];
 let verdicts = {};
 const mounting = new Set(); // Devices being connected; a slow disk takes seconds.
 
 export const allDisks = () => disks;
+export const allPlaces = () => places;
 
 /** How the disks are doing. Not on every system, so a failure stays silent. */
 export async function refreshHealth() {
@@ -41,8 +42,9 @@ export const diskOf = path => disks
   .sort((a, b) => b.path.length - a.path.length)[0];
 
 /** `go(path, newTab)` opens a place. `current` is the path being shown.
- * `health(device)` opens the disk page, `more(event, disk, eject)` its menu. */
-export function drawSidebar(current, { go, redraw, health, more, connect }) {
+ * `health(device)` opens the disk page, `more(event, disk, eject)` its menu,
+ * `tagMenu(event, tag)` that of a tag. */
+export function drawSidebar(current, { go, redraw, health, more, connect, tagMenu, newTag }) {
   const known = current === TRASH || current.startsWith(TAG) || places.some(p => p.path === current);
   // Deep inside a disk, that disk stays marked.
   const at = known ? current : diskOf(current)?.path ?? current;
@@ -59,9 +61,11 @@ export function drawSidebar(current, { go, redraw, health, more, connect }) {
   const nodes = [el('h2', {}, t('places'))];
   for (const { kind, path } of places) nodes.push(place(kind, t(kind), path));
   nodes.push(place('trash', t('trash'), TRASH));
-  nodes.push(el('div.palette-tags', {}, COLORS.map(color => el(`button.tag.${color}${current === TAG + color ? '.on' : ''}`, {
-    title: t(`tag-${color}`), 'aria-label': t(`tag-${color}`), onclick: e => go(TAG + color, e.ctrlKey || e.metaKey),
-  }))));
+  nodes.push(el('div.palette-tags', {}, allTags().map(tag => {
+    const node = dot('button', tag, { onclick: e => go(TAG + tag, e.ctrlKey || e.metaKey), oncontextmenu: e => tagMenu(e, tag) });
+    node.classList.toggle('on', current === TAG + tag);
+    return node;
+  }), el('button.more', { title: t('tag-new'), 'aria-label': t('tag-new'), onclick: newTag }, glyph('add'))));
   nodes.push(el('h2', {}, t('disks'), el('button', { title: t('connect'), 'aria-label': t('connect'), onclick: connect }, glyph('add'))));
   for (const disk of disks) {
     const label = nameOf(disk);

@@ -18,6 +18,13 @@ export function parentOf(path) {
   return /^[a-z]:$/i.test(up) ? `${up}\\` : up;
 }
 
+/** `rel` as it is inside `folder`. */
+export const joined = (folder, rel) => {
+  const mark = windows ? '\\' : '/';
+  if (!rel) return folder;
+  return (folder.endsWith(mark) ? folder : folder + mark) + rel;
+};
+
 /** `path` is `folder` or lies inside it. */
 export function isInside(path, folder) {
   const plain = text => (windows ? text.replaceAll('/', '\\').toLowerCase() : text);

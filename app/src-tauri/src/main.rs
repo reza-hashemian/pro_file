@@ -3,10 +3,10 @@
 
 mod share;
 
-use pro_file_files::App;
+use pro_file_files::{App, read_address};
 use serde_json::Value;
 use tauri::async_runtime::spawn_blocking;
-use tauri::{Emitter, Manager, State, http};
+use tauri::{Emitter, Manager, RunEvent, State, http};
 
 #[tauri::command]
 async fn call(app: State<'_, App>, name: String, input: Value) -> Result<Value, Value> {
@@ -38,17 +38,26 @@ fn main() {
     }
     let first = std::env::args_os()
         .nth(1)
-        .and_then(|arg| std::path::absolute(arg).ok())
-        .filter(|path| path.is_dir());
+        .and_then(|arg| read_address(&arg));
     tauri::Builder::default()
         .setup(move |tauri| {
             let handle = tauri.handle().clone();
             let cache = tauri.path().app_cache_dir()?.join("pictures");
             let app = App::new(cache, move |event| {
+                // Another program asked for this, so the window has to be seen.
+                if event["type"] == "show"
+                    && let Some(window) = handle.get_webview_window("main")
+                {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
                 let _ = handle.emit("pro-file", event);
             });
-            app.open_at(first);
-            tauri.manage(app);
+            if let Some(show) = first {
+                app.show(show);
+            }
+            tauri.manage(app.clone());
+            std::thread::spawn(move || app.answer_calls());
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("preview", |context, request, responder| {
@@ -65,6 +74,11 @@ fn main() {
             share::clipboard_write,
             share::drag_out
         ])
-        .run(tauri::generate_context!())
-        .expect("the window could not be opened");
+        .build(tauri::generate_context!())
+        .expect("the window could not be opened")
+        .run(|handle, event| {
+            if let RunEvent::Exit = event {
+                handle.state::<App>().leave_docker();
+            }
+        });
 }

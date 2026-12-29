@@ -2,7 +2,8 @@ import { $, el } from './dom.js';
 import { t, size, date, errorText } from './i18n.js';
 import { call, picture } from './backend.js';
 import { baseName } from './paths.js';
-import { fileIcon, glyph, hasThumb, kindOf } from './icons.js';
+import { fileIcon, glyph, hasCover, hasThumb, kindOf } from './icons.js';
+import { allTags, dot, tagName } from './tags.js';
 
 const layer = () => $('#layer');
 let onClose = null;
@@ -27,14 +28,14 @@ function show(node, closed) {
 /** Keeps Tab inside the dialog. */
 function trap(event) {
   if (event.key !== 'Tab') return;
-  const all = [...event.currentTarget.querySelectorAll('button,input')];
+  const all = [...event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled)')];
   const next = all.indexOf(document.activeElement) + (event.shiftKey ? -1 : 1);
   event.preventDefault();
   all.at(next % all.length)?.focus();
 }
 
-/** Resolves to the chosen value, or null when dismissed. */
-export function ask({ title, text, list = [], code = false, buttons }) {
+/** Resolves to the chosen value, or null when dismissed. `body` holds fields of its own. */
+export function ask({ title, text, list = [], code = false, body, buttons }) {
   return new Promise(resolve => {
     let answer = null;
     const choose = value => () => {
@@ -45,10 +46,14 @@ export function ask({ title, text, list = [], code = false, buttons }) {
       el('h3', {}, title),
       text && el('p', {}, text),
       list.length > 0 && el(code ? 'ul.code' : 'ul', { dir: code ? 'ltr' : null }, list.slice(0, 50).map(line => el('li', {}, line))),
+      body,
       el('div.acts', {}, buttons.map(b => el(`button.btn${b.style ? '.' + b.style : ''}`, { onclick: choose(b.value) }, b.label))));
     const shade = el('div.shade', { onpointerdown: e => e.target === shade && closeLayer() }, box);
     show(shade, () => resolve(answer));
-    (box.querySelector('.main') ?? box.querySelector('button')).focus();
+    body?.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); box.querySelector('.main').click(); }
+    });
+    (body?.querySelector('input[type=text]:not(:disabled)') ?? box.querySelector('.main') ?? box.querySelector('button')).focus();
   });
 }
 
@@ -89,14 +94,18 @@ export function showProblems(problems) {
 }
 
 /** The colours of a file, to turn on and off. */
-const colorRow = ({ colors, on, run }) => el('div.colors', {}, colors.map(color => el(`button.tag.${color}${on.includes(color) ? '.on' : ''}`, {
-  role: 'menuitemcheckbox', 'aria-checked': on.includes(color), title: t(`tag-${color}`), 'aria-label': t(`tag-${color}`),
-  onclick: () => { closeLayer(); run(color, !on.includes(color)); },
-})));
+const colorRow = ({ on, run, more }) => el('div.colors', {}, allTags().map(tag => {
+  const node = dot('button', tag, {
+    role: 'menuitemcheckbox', 'aria-checked': String(on.includes(tag)),
+    onclick: () => { closeLayer(); run(tag, !on.includes(tag)); },
+  });
+  node.classList.toggle('on', on.includes(tag));
+  return node;
+}), el('button.more', { title: t('tag-new'), 'aria-label': t('tag-new'), onclick: () => { closeLayer(); more(); } }, glyph('add')));
 
-/** `entries`: { label, run, icon?, keys?, on?, off? }, { colors } or null for a line. */
+/** `entries`: { label, run, icon?, keys?, on?, off? }, { tags } or null for a line. */
 export function menu(x, y, entries) {
-  const list = el('div.menu', { role: 'menu' }, entries.map(entry => entry?.colors ? colorRow(entry) : entry
+  const list = el('div.menu', { role: 'menu' }, entries.map(entry => entry?.tags ? colorRow(entry) : entry
     ? el('button', { role: 'menuitem', 'aria-current': entry.on ? 'true' : null, disabled: !!entry.off, onclick: () => { closeLayer(); entry.run(); } },
       el('i', {}, entry.icon && glyph(entry.icon)), el('span', {}, entry.label), entry.on ? glyph('check', 'on') : entry.keys && el('kbd', {}, entry.keys))
     : el('hr')));
@@ -146,6 +155,7 @@ export async function look(item, details = false) {
     fact(t('kind'), t(kindOf(item)));
     const sum = fact(t('size'), item.kind === 'dir' ? t('measuring') : size(item.size));
     fact(t('time'), date(item.time));
+    if (item.tags?.length) fact(t('tags'), item.tags.map(tagName).join(document.documentElement.lang === 'fa' ? '، ' : ', '));
     try {
       const info = await call('info', { path: item.path });
       if (mine !== looking) return;
@@ -164,9 +174,9 @@ export async function look(item, details = false) {
   };
 
   if (details || item.kind !== 'file') return about();
-  if (hasThumb(item)) {
+  if (hasThumb(item) || hasCover(item)) {
     const image = el('img', { alt: item.name, src: picture(item, 1600) });
-    image.addEventListener('error', about, { once: true });
+    image.addEventListener('error', () => { if (mine === looking) about(); }, { once: true });
     body.append(image);
     return;
   }
