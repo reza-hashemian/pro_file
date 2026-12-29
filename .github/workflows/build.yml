@@ -88,6 +88,8 @@ jobs:
           for f in out/*\ *; do [ -e "$f" ] && mv "$f" "${f// /-}"; done
           ls -l out
       - uses: actions/upload-artifact@v7
+        # A release has its own copy of the files, so this must not stop it.
+        continue-on-error: ${{ startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: Pro-File-${{ matrix.name }}
           path: out/
@@ -102,10 +104,14 @@ jobs:
           exit 1
         env:
           NOTES: |
+            - New in 0.5.1: "Show in folder" of browsers and chats selects the file and scrolls to it on Windows too, once Pro File is the default file manager
+
+            Since 0.5.0:
+
             - Open with: choose the program for a file from the right-click menu, once or always
             - Extract zip, rar, 7z, tar, gz, bz2, xz and zst from the right-click menu, also with a password, without installing anything
             - Share files and folders in the local network: another device opens the address or scans the code, and may send files back if you allow it
-            - "Show in folder" of browsers and other programs selects the file and scrolls to it
+            - "Show in folder" selects the file on Linux
             - A glass look, off or on, as strong as you like
             - Notes at the bottom no longer cover the entries of a menu
 
