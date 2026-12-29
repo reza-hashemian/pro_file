@@ -13,7 +13,6 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let paths: Vec<std::path::PathBuf> = args.iter().map(Into::into).collect();
     match paths.as_slice() {
-        [flag, files @ ..] if flag.as_os_str() == "--ask" => windows_side::ask(files),
         [dir] if dir.is_dir() => windows_side::answer(dir),
         _ if std::env::var_os("CI").is_some() => windows_side::test(),
         _ => println!("skipped: only on the build servers"),
@@ -28,9 +27,12 @@ mod windows_side {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
+    use windows::Win32::UI::Shell::{
+        ILCreateFromPathW, SHGetDesktopFolder, SHOpenFolderAndSelectItems,
+    };
     use windows::core::HSTRING;
 
     fn log() -> PathBuf {
@@ -53,6 +55,7 @@ mod windows_side {
     /// The side of Pro File, in the order of its `main`.
     pub fn answer(dir: &Path) {
         let choices = choices(dir);
+        write(&json!({ "started": true }));
         let app = app(|event| {
             if event["type"] == "show" {
                 write(&event);
@@ -63,23 +66,44 @@ mod windows_side {
         std::thread::sleep(Duration::from_millis(30));
         let start = app.call("start", json!({})).unwrap();
         write(&json!({ "path": start["first"], "select": start["select"] }));
-        std::thread::sleep(Duration::from_secs(15));
+        std::thread::sleep(Duration::from_secs(6));
     }
 
-    /// The side of the browser.
-    pub fn ask(files: &[PathBuf]) {
-        let ids = |path: &Path| {
-            let mut ids: *mut ITEMIDLIST = std::ptr::null_mut();
-            unsafe { SHParseDisplayName(&HSTRING::from(path), None, &mut ids, 0, None) }.unwrap();
-            ids.cast_const()
-        };
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .ok()
+    /// How three programs name the folder and the files, from their sources.
+    #[derive(Debug, Clone, Copy)]
+    enum Like {
+        Chrome,
+        Firefox,
+        Telegram,
+    }
+
+    fn ask(like: Like, files: &[PathBuf]) {
+        let from_path = |path: &Path| unsafe { ILCreateFromPathW(&HSTRING::from(path)) };
+        let parsed = |path: &Path| {
+            let (mut ids, mut nothing) = (std::ptr::null_mut(), 0);
+            let path = HSTRING::from(path);
+            let desktop = unsafe { SHGetDesktopFolder() }.unwrap();
+            unsafe {
+                desktop.ParseDisplayName(HWND::default(), None, &path, None, &mut ids, &mut nothing)
+            }
             .unwrap();
-        let dir = ids(files[0].parent().unwrap());
-        let files: Vec<_> = files.iter().map(|f| ids(f)).collect();
+            ids
+        };
+        let dir = files[0].parent().unwrap();
+        let (dir, files): (_, Vec<*const ITEMIDLIST>) = match like {
+            Like::Chrome => (
+                parsed(&dir.join("")),
+                files.iter().map(|f| parsed(f).cast_const()).collect(),
+            ),
+            Like::Firefox => (
+                from_path(dir),
+                files.iter().map(|f| from_path(f).cast_const()).collect(),
+            ),
+            Like::Telegram => (from_path(&files[0]), Vec::new()),
+        };
         let from = Instant::now();
-        let said = unsafe { SHOpenFolderAndSelectItems(dir, Some(&files), 0) };
+        let some = (!files.is_empty()).then_some(&files[..]);
+        let said = unsafe { SHOpenFolderAndSelectItems(dir, some, 0) };
         println!("windows said {said:?} after {:?}", from.elapsed());
     }
 
@@ -109,31 +133,55 @@ mod windows_side {
         let mut good = true;
         let me = app(|_| ());
         me.call("default_set", json!({ "on": true })).unwrap();
-        for (folder, names) in [
-            ("one", &["عکس من.txt"][..]),
-            ("two", &["a.txt", "b 100%.txt"]),
+        // As after an update that went to another folder: the old copy is asked.
+        let key = r"HKCU\Software\Classes\Directory\shell\pro-file\command";
+        let old = r#""C:\old\pro-file.exe" "%1""#;
+        let done = std::process::Command::new("reg")
+            .args(["add", key, "/ve", "/d", old, "/f"])
+            .status();
+        assert!(done.unwrap().success());
+        me.answer_calls();
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .unwrap();
+        // Downloads has more than one name inside Windows.
+        let downloads = PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join("Downloads");
+        let (one, two) = (&["عکس من.txt"][..], &["a.txt", "b 100%.txt"][..]);
+        for (folder, like, names) in [
+            (dir.path().join("chrome"), Like::Chrome, two),
+            (dir.path().join("firefox"), Like::Firefox, two),
+            (dir.path().join("telegram"), Like::Telegram, one),
+            (downloads.clone(), Like::Chrome, one),
+            (downloads.clone(), Like::Firefox, two),
+            (downloads, Like::Telegram, one),
         ] {
-            let folder = dir.path().join(folder);
-            fs::create_dir(&folder).unwrap();
+            fs::create_dir_all(&folder).unwrap();
             for name in ["0.txt", "a.txt", "b 100%.txt", "z.txt", "عکس من.txt"] {
                 fs::write(folder.join(name), "").unwrap();
             }
             // The first time starts the program; the second finds it in the list.
             for round in 1..=2 {
                 let _ = fs::remove_file(log());
-                ask(&names.iter().map(|n| folder.join(n)).collect::<Vec<_>>());
-                let end = Instant::now() + Duration::from_secs(10);
+                ask(
+                    like,
+                    &names.iter().map(|n| folder.join(n)).collect::<Vec<_>>(),
+                );
+                let end = Instant::now() + Duration::from_secs(8);
                 while selected() != names && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                let ok = selected() == names;
+                let text = fs::read_to_string(log()).unwrap_or_default();
+                // Started again would mean that Windows did not find it.
+                let ok = selected() == names && (round == 1) == text.contains("started");
                 good &= ok;
+                let said = if ok { "ok" } else { "FAILED" };
                 println!(
-                    "{names:?}, round {round}: {}",
-                    if ok { "ok" } else { "FAILED" }
+                    "{like:?} {}, round {round}: {said}\n{text}",
+                    folder.display()
                 );
-                println!("{}", fs::read_to_string(log()).unwrap_or("nothing".into()));
             }
+            // The one that answers for this folder has to be gone for the next.
+            std::thread::sleep(Duration::from_secs(7));
         }
         me.call("default_set", json!({ "on": false })).unwrap();
         assert!(good, "test show_in_folder ... FAILED");

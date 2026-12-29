@@ -74,6 +74,8 @@ fn from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub use system::answer_calls;
+#[cfg(windows)]
+pub use system::keep;
 
 #[cfg(target_os = "linux")]
 mod system {
@@ -361,9 +363,28 @@ mod system {
         }
     }
 
-    pub fn set(on: bool) -> Result<()> {
+    fn command() -> Result<String> {
         let program = std::env::current_exe().at(Path::new(""))?;
-        let command = format!("\"{}\" \"%1\"", program.display());
+        Ok(format!("\"{}\" \"%1\"", program.display()))
+    }
+
+    /// The two installers use different folders. When this is the default but
+    /// folders open in another copy, maybe an old one or one that is gone, this
+    /// copy takes over.
+    pub fn keep() -> Result<()> {
+        let command = command()?;
+        let leads_here = |place: &&str| {
+            let key = format!(r"{}\{VERB}\command", shell(place));
+            reg(&["query", &key, "/ve"]).is_ok_and(|text| text.contains(&command))
+        };
+        if look().on && !PLACES.iter().all(leads_here) {
+            set(true)?;
+        }
+        Ok(())
+    }
+
+    pub fn set(on: bool) -> Result<()> {
+        let command = command()?;
         for place in PLACES {
             let shell = shell(place);
             let verb = format!(r"{shell}\{VERB}");

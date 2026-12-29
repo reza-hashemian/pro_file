@@ -26,10 +26,10 @@ use windows::Win32::System::Variant::{InitVariantFromBuffer, VARIANT};
 use windows::Win32::UI::Controls::LPFNSVADDPROPSHEETPAGE;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    _SVGIO, FOLDERSETTINGS, ILCombine, ILFree, ILGetSize, IShellBrowser, IShellView,
-    IShellView_Impl, IShellWindows, IWebBrowser_Impl, IWebBrowserApp, IWebBrowserApp_Impl,
-    SHGetNameFromIDList, SHParseDisplayName, SIGDN_FILESYSPATH, SVSI_DESELECTOTHERS, SVSI_SELECT,
-    SWC_BROWSER, ShellWindows,
+    _SVGIO, FOLDERSETTINGS, ILCombine, ILCreateFromPathW, ILFree, ILGetSize, ILRemoveLastID,
+    IShellBrowser, IShellView, IShellView_Impl, IShellWindows, IWebBrowser_Impl, IWebBrowserApp,
+    IWebBrowserApp_Impl, SHGetDesktopFolder, SHGetNameFromIDList, SHParseDisplayName,
+    SIGDN_FILESYSPATH, SVSI_DESELECTOTHERS, SVSI_SELECT, SWC_BROWSER, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, MSG, SetTimer, WINDOW_EX_STYLE,
@@ -59,10 +59,53 @@ pub fn choices(dir: &Path) -> Receiver<Vec<PathBuf>> {
 struct Ids(*mut ITEMIDLIST);
 
 impl Ids {
-    fn of(path: &Path) -> Result<Self> {
+    /// Every way in which programs name this folder to Windows. For Downloads,
+    /// Documents and the like these differ, and Windows does not take one for
+    /// the other.
+    fn all_of(dir: &Path) -> Vec<Self> {
+        let mut all = Vec::<Self>::new();
+        let mut add = |ids: Self| {
+            if !ids.0.is_null() && all.iter().all(|other| other.bytes() != ids.bytes()) {
+                all.push(ids);
+            }
+        };
+        // A separator at the end, as Chrome has it. `C:` alone is no folder.
+        add(Self::plain(&dir.join("")));
+        add(Self::plain(dir));
+        add(Self(unsafe { ILCreateFromPathW(&HSTRING::from(dir)) }));
+        let mut parsed = std::ptr::null_mut();
+        if unsafe { SHParseDisplayName(&HSTRING::from(dir), None, &mut parsed, 0, None) }.is_ok() {
+            add(Self(parsed));
+        }
+        // Telegram names only the file, and Windows takes the folder from it.
+        if let Some(Ok(entry)) = std::fs::read_dir(dir).ok().and_then(|mut all| all.next()) {
+            let inside = Self(unsafe { ILCreateFromPathW(&HSTRING::from(entry.path().as_path())) });
+            if !inside.0.is_null() && unsafe { ILRemoveLastID(Some(inside.0)) }.as_bool() {
+                add(inside);
+            }
+        }
+        all
+    }
+
+    fn plain(path: &Path) -> Self {
         let mut ids = std::ptr::null_mut();
-        unsafe { SHParseDisplayName(&HSTRING::from(path), None, &mut ids, 0, None)? };
-        Ok(Self(ids))
+        let mut nothing = 0;
+        // Without success it stays empty.
+        let _ = unsafe { SHGetDesktopFolder() }.and_then(|desktop| unsafe {
+            desktop.ParseDisplayName(
+                HWND::default(),
+                None,
+                &HSTRING::from(path),
+                None,
+                &mut ids,
+                &mut nothing,
+            )
+        });
+        Self(ids)
+    }
+
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.0.cast(), ILGetSize(Some(self.0)) as usize) }
     }
 
     fn path(&self) -> Option<PathBuf> {
@@ -97,13 +140,46 @@ struct Folder {
     chosen: Rc<RefCell<Chosen>>,
 }
 
-/// Leaves the list of the shell and tidies up, however the listening ends.
-struct Listed {
+/// One entry in the list of the shell. It goes when this goes.
+struct Entry {
     windows: IShellWindows,
     cookies: Vec<i32>,
+    _window: Hidden,
 }
 
-impl Drop for Listed {
+impl Entry {
+    fn new(windows: &IShellWindows, ids: Ids, chosen: Rc<RefCell<Chosen>>) -> Result<Self> {
+        let window = Hidden::new()?;
+        let hwnd = window.0;
+        let mut entry = Self {
+            windows: windows.clone(),
+            cookies: Vec::new(),
+            _window: window,
+        };
+        unsafe {
+            let bytes = ids.bytes();
+            let place = InitVariantFromBuffer(bytes.as_ptr().cast(), bytes.len() as u32)?;
+            let folder: IWebBrowserApp = Folder {
+                ids,
+                window: hwnd,
+                chosen,
+            }
+            .into();
+            let thread = GetCurrentThreadId() as i32;
+            let nothing = VARIANT::default();
+            let pending = windows.RegisterPending(thread, &place, &nothing, SWC_BROWSER)?;
+            entry.cookies.push(pending);
+            let cookie = windows.Register(&folder, hwnd.0 as i32, SWC_BROWSER)?;
+            if cookie != pending {
+                entry.cookies.push(cookie);
+            }
+            windows.OnNavigate(cookie, &place)?;
+        }
+        Ok(entry)
+    }
+}
+
+impl Drop for Entry {
     fn drop(&mut self) {
         for cookie in &self.cookies {
             let _ = unsafe { self.windows.Revoke(*cookie) };
@@ -112,6 +188,18 @@ impl Drop for Listed {
 }
 
 struct Hidden(HWND);
+
+impl Hidden {
+    fn new() -> Result<Self> {
+        let (style, class, name) = (WINDOW_EX_STYLE(0), w!("Static"), w!("Pro File"));
+        let window = unsafe {
+            CreateWindowExW(
+                style, class, name, WS_POPUP, 0, 0, 0, 0, None, None, None, None,
+            )?
+        };
+        Ok(Self(window))
+    }
+}
 
 impl Drop for Hidden {
     fn drop(&mut self) {
@@ -131,48 +219,14 @@ fn listen(dir: &Path, mut tell: impl FnMut(Vec<PathBuf>) -> bool) -> Result<()> 
     // The order matters: what is made last goes away first.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let _com = Com;
-    let window = Hidden(unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("Static"),
-            w!("Pro File"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            None,
-            None,
-        )?
-    });
-    let ids = Ids::of(dir)?;
-    let place = unsafe { InitVariantFromBuffer(ids.0 as *const c_void, ILGetSize(Some(ids.0)))? };
+    let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)? };
     let chosen = Rc::new(RefCell::new(Chosen::default()));
-    let folder: IWebBrowserApp = Folder {
-        ids,
-        window: window.0,
-        chosen: chosen.clone(),
-    }
-    .into();
-
-    let mut listed = Listed {
-        windows: unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)? },
-        cookies: Vec::new(),
-    };
-    let windows = listed.windows.clone();
-    unsafe {
-        let thread = GetCurrentThreadId() as i32;
-        let pending = windows.RegisterPending(thread, &place, &VARIANT::default(), SWC_BROWSER)?;
-        listed.cookies.push(pending);
-        let cookie = windows.Register(&folder, window.0.0 as i32, SWC_BROWSER)?;
-        if cookie != pending {
-            listed.cookies.push(cookie);
-        }
-        windows.OnNavigate(cookie, &place)?;
-        SetTimer(Some(window.0), 1, 40, None);
-    }
+    let _entries: Vec<_> = Ids::all_of(dir)
+        .into_iter()
+        .filter_map(|ids| Entry::new(&windows, ids, chosen.clone()).ok())
+        .collect();
+    let clock = Hidden::new()?;
+    unsafe { SetTimer(Some(clock.0), 1, 40, None) };
 
     let end = Instant::now() + STAY;
     let mut message = MSG::default();

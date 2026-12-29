@@ -482,6 +482,9 @@ impl App {
     /// Lets other programs show files here, when this is the default for folders.
     /// Takes a moment, so not on the UI thread.
     pub fn answer_calls(&self) {
+        // If it fails, folders open where they did before.
+        #[cfg(windows)]
+        let _ = desktop::keep();
         #[cfg(target_os = "linux")]
         {
             let mut calls = self.0.calls.lock().unwrap();
