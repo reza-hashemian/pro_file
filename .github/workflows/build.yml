@@ -102,14 +102,12 @@ jobs:
           exit 1
         env:
           NOTES: |
-            - Docker Compose beside the files: state, processor and memory, live logs, a terminal, networks and ports, backup and restore of volumes
-            - Backup rules step by step, with boxes to tick and help on each page
-            - Backup lists that start when a disk is connected, to it or from it
-            - Folders are chosen in a window instead of typed
-            - Covers for films and PDFs, once you turn them on
-            - Pro File as the default file manager, on Linux and Windows
-            - New files from the right-click menu, sorting from the toolbar, colour tags of your own
-            - Changing the keyboard layout no longer ends a rename
+            - Open with: choose the program for a file from the right-click menu, once or always
+            - Extract zip, rar, 7z, tar, gz, bz2, xz and zst from the right-click menu, also with a password, without installing anything
+            - Share files and folders in the local network: another device opens the address or scans the code, and may send files back if you allow it
+            - "Show in folder" of browsers and other programs selects the file and scrolls to it
+            - A glass look, off or on, as strong as you like
+            - Notes at the bottom no longer cover the entries of a menu
 
             | System | File |
             |---|---|
@@ -125,6 +123,6 @@ jobs:
 
             The app is not signed, so Windows and macOS warn the first time. On macOS: System Settings, Privacy & Security, Open Anyway.
 
-            An early version, tested mostly on Linux: try it on files you have a copy of. The Docker page, covers and the default file manager have not been tried on Windows yet, nor the Docker page on macOS. Disk checks are not there yet on macOS.
+            An early version, tested mostly on Linux: try it on files you have a copy of. The glass look, sharing, Open with and the menu for extracting have not been tried by hand on Windows and macOS yet; nor have the Docker page, and on Windows covers and the default file manager. What is shared in the network is not encrypted. Disk checks are not there yet on macOS.
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
