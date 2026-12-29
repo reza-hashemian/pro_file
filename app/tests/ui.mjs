@@ -60,6 +60,7 @@ const chrome = spawn('google-chrome', ['--headless=new', '--remote-debugging-por
 const stop = () => { chrome.kill(); bridge.kill(); };
 process.on('exit', stop);
 const port = await firstMatch(chrome.stderr, /ws:\/\/127\.0\.0\.1:(\d+)/);
+const debugging = port;
 const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(p => p.type === 'page');
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise(r => { socket.onopen = r; });
@@ -102,7 +103,7 @@ const Q = JSON.stringify;
 const ALT = 1, CTRL = 2, SHIFT = 8;
 const mouse = (type, [x, y], more = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', ...more });
 const spot = async code => {
-  const p = await until(`(() => { const n = ${code}; if (!n) return null; if (n.closest?.('.health')) n.scrollIntoView({ block: 'nearest' }); const r = n.getBoundingClientRect(); return r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`, code);
+  const p = await until(`(() => { const n = ${code}; if (!n) return null; if (n.closest?.('.health, .cell')) n.scrollIntoView({ block: 'nearest' }); const r = n.getBoundingClientRect(); return r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`, code);
   return p;
 };
 const cell = name => `[...document.querySelectorAll('.cell')].filter(c => c.querySelector('.name')?.textContent === ${Q(name)}).at(-1)?.querySelector('.pic')`;
@@ -592,7 +593,7 @@ await check('a double click survives a redraw between the clicks', async () => {
   await goHome();
   const p = await spot(cell('Documents'));
   await click(p);
-  await js(`for (let i = 0; i < 2; i++) dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', key: 'h', ctrlKey: true, bubbles: true }))`);
+  await js(`for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', key: 'h', ctrlKey: true, bubbles: true }))`);
   await click(p, { count: 1 });
   await inFolder('Documents');
   // Two clicks on different things are not a double click.
@@ -902,13 +903,16 @@ await check('backup: a new one step by step, places chosen in a window', async (
   await backupPage();
   await click(labelled('.backup .btn', 'بکاپ تازه'));
   const browse = n => click(`document.querySelectorAll('.entry.browse .btn')[${n}]`);
-  const walk = async name => { await click(labelled('.c-list button', name)); await until(labelled('.c-crumbs button:last-child', name) + ' != null', name); };
+  // The exact name: a real disk may be on screen a moment before, with names like it.
+  const opened = name => until(`document.querySelector('.c-crumbs button:last-child')?.textContent === ${Q(name)}`, name);
+  const walk = async name => { await click(`[...document.querySelectorAll('.c-list button')].find(n => n.querySelector('span').textContent === ${Q(name)})`); await opened(name); };
   await browse(0);
   await walk('site');
   await click(labelled('.chooser .btn', 'انتخاب «site»'));
   await until(`document.querySelectorAll('.entry input')[1].value === 'site'`, 'the name follows');
   await browse(1);
   await click(labelled('.c-places button', 'خانه'));
+  await opened('home');
   await walk('Backup');
   await click(labelled('.chooser .btn', 'پوشهٔ تازه'));
   await js(`document.querySelector('.c-new input').value = 'here'`);
@@ -975,7 +979,7 @@ await check('backup list: made by hand, runs when the disk comes, shows each fol
   await set('.backup input[type=text]', 'هارد کار');
   for (const name of ['notes', 'site']) {
     await click(labelled('.backup .btn', 'اضافه کردن پوشه'));
-    await click(labelled('.c-places button', 'خانه'));
+    await click(labelled('.c-places button', 'خانه')); await until(`document.querySelector('.c-crumbs button:last-child')?.textContent === 'home'`, 'home in the chooser');
     await click(labelled('.c-list button', name));
     await click(labelled('.chooser .btn', `انتخاب «${name}»`));
     await until(labelled('.folders li', name) + ' != null', name);
@@ -1219,6 +1223,7 @@ await check('git: a project that names programs is asked about first', async () 
 });
 await check('about: the version, a newer one, and no answer', async () => {
   await click(`document.querySelector('[title="گزینه‌ها"]')`);
+  expect(await js(`(() => { const m = document.querySelector('.menu'); return m.scrollHeight <= m.clientHeight; })()`), 'the longest menu does not fit in the window');
   await click(labelled('.menu [role=menuitem]', 'دربارهٔ'));
   await until(labelled('.about', 'نسخهٔ') + ' != null');
   const press = async (code, text) => {
@@ -1354,7 +1359,7 @@ else {
       await shot('65-docker-data');
       const press = text => click(`[...${card}.querySelectorAll('.btn')].find(b => b.textContent === ${Q(text)})`);
       const copies = () => fs.readdirSync(at('inbox')).filter(n => n.startsWith(stackName));
-      const walk = async () => { await click(labelled('.c-places button', 'خانه')); await click(labelled('.c-list button', 'inbox')); await until(labelled('.c-crumbs button:last-child', 'inbox') + ' != null'); };
+      const walk = async () => { await click(labelled('.c-places button', 'خانه')); await until(`document.querySelector('.c-crumbs button:last-child')?.textContent === 'home'`, 'home in the chooser'); await click(labelled('.c-list button', 'inbox')); await until(labelled('.c-crumbs button:last-child', 'inbox') + ' != null'); };
       await press('بکاپ');
       await walk();
       await click(labelled('.chooser .btn', 'انتخاب «inbox»'));
@@ -1454,6 +1459,120 @@ await check('own tags: made from the menu, in the sidebar, deleted everywhere', 
   await click(labelled('.dialog .btn', 'حذف تگ'));
   await inFolder('home');
   await until(`!!${cell('main.rs')} && !document.querySelector('[title=مشتری]')`, 'gone');
+});
+await check('a file shown by another program is chosen and in the middle, whatever happens to the window', async () => {
+  const wish = files => js(`window.__PRO_FILE_BRIDGE__.show({ type: 'show', path: ${Q(at('many'))}, select: ${Q(files.map(f => at('many', f)))} })`);
+  const inSight = name => until(`(() => { const c = [...document.querySelectorAll('.cell.sel')].find(c => c.querySelector('.name').textContent === ${Q(name)}); if (!c) return false;
+    const [r, s] = [c, c.closest('.scroll')].map(n => n.getBoundingClientRect()); return r.top >= s.top && r.bottom <= s.bottom; })()`, `${name} in sight`);
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  const tabs = () => js(`document.querySelectorAll('.tab').length`);
+  const before = await tabs();
+  await wish(['فایل 31234.txt']);
+  await inFolder('many');
+  await inSight('فایل 31234.txt');
+  same(await chosen(), ['فایل 31234.txt']);
+  await shot('36-shown');
+  await size(1900, 1000);
+  await inSight('فایل 31234.txt');
+  await size(800, 500);
+  await inSight('فایل 31234.txt');
+  await size(1120, 700);
+  // The same folder again takes no second tab, and a file can come after the wish.
+  same(await tabs(), before + 1);
+  await wish(['.later.txt']);
+  await sleep(300);
+  write('many/.later.txt');
+  await inSight('.later.txt');
+  same(await tabs(), before + 1);
+  // Once the person scrolls, nothing pulls them back.
+  await js(`document.querySelector('.scroll').dispatchEvent(new WheelEvent('wheel', { bubbles: true }))`);
+  await js(`document.querySelector('.live .scroll').scrollTop = 90000`);
+  write('many/x.txt');
+  await sleep(1200);
+  expect(await js(`Math.abs(document.querySelector('.live .scroll').scrollTop - 90000) < 130`), 'pulled back');
+  for (const name of ['many/.later.txt', 'many/x.txt']) fs.rmSync(at(name));
+  await key('Ctrl+W');
+  await goHome();
+});
+await check('glass: on and off, how much, both looks, remembered', async () => {
+  const root = code => js(`(() => { const r = document.documentElement; return ${code}; })()`);
+  const alpha = part => js(String.raw`(() => { const c = getComputedStyle(document.querySelector(${Q(part)})).backgroundColor; const m = c.match(/\/ ([\d.]+)\)|rgba\(.*, ([\d.]+)\)/); return m ? Number(m[1] ?? m[2]) : 1; })()`);
+  same(await alpha('#side'), 1);
+  await options('ظاهر شیشه‌ای');
+  await click(`document.querySelector('.glass-page .first input')`);
+  await until(`document.documentElement.classList.contains('frost')`);
+  const half = await alpha('#side');
+  expect(half > .4 && half < .7, `the sidebar is ${half} solid`);
+  same(await js(`(() => { const box = n => document.querySelector(n).getBoundingClientRect(); return [box('#bar').bottom - box('#content').top, box('#content').bottom - box('#status').top]; })()`), [0, 0]);
+  await shot('37-glass');
+  const slide = value => js(`(() => { const i = document.querySelector('.much input'); i.value = ${value}; i.dispatchEvent(new Event('input')); })()`);
+  await slide(100);
+  expect(await alpha('#side') < half && await alpha('#content') >= .45, 'the amount does nothing, or files are hard to read');
+  await click(labelled('.glass-more .choice', 'شفاف'));
+  same(await root(`[r.classList.contains('glass'), r.classList.contains('frost')]`), [true, false]);
+  await cdp('Page.reload');
+  await until(`!!document.documentElement?.classList.contains('glass') && !!${cell('main.rs')}`, 'glass after a restart');
+  await options('ظاهر شیشه‌ای');
+  same(await js(`document.querySelector('.much input').value`), '100');
+  await click(`document.querySelector('.glass-page .first input')`);
+  same(await root(`r.classList.contains('glass')`), false);
+  same(await alpha('#side'), 1);
+  await js(`localStorage.setItem('pro-file', JSON.stringify({ ...JSON.parse(localStorage.getItem('pro-file')), glass: undefined }))`);
+  await click(`document.querySelector('#panel [data-icon=close], #panel header .tool:last-child')`);
+});
+await check('sharing: a folder in the network, sent and received, and the end of it', async () => {
+  write('share/عکس من.txt', 'picture');
+  write('share/.secret', 'no');
+  await until(cell('share') + ' != null');
+  await click(cell('share'), { button: 'right' });
+  await click(labelled('.menu button', 'اشتراک در شبکه'));
+  const state = () => js(`window.__PRO_FILE_BRIDGE__.call('lan_state', {})`);
+  await until(`!!document.querySelector('.shared')`, 'the page');
+  const { port, shares: [{ code }], addresses } = await state();
+  if (addresses.length) {
+    expect((await js(`document.querySelector('.reach output').textContent`)).endsWith(`:${port}/${code}`), 'the address');
+    await until(`document.querySelector('.reach canvas').width > 100`, 'the squares');
+  }
+  const base = `http://127.0.0.1:${port}/${code}/`;
+  const page = await (await fetch(base)).text();
+  expect(page.includes('عکس من.txt') && !page.includes('.secret') && page.includes("dir='rtl'"), 'the page others see');
+  same(await (await fetch(base + encodeURIComponent('عکس من.txt'))).text(), 'picture');
+  same((await fetch(base + 'new.txt', { method: 'PUT', body: 'hi' })).status, 403);
+  await click(`document.querySelector('.shared .choice input')`);
+  await until(async () => (await state()).shares[0].receive, 'receiving');
+  same((await fetch(base + 'new.txt', { method: 'PUT', body: 'hi' })).status, 201);
+  same(fs.readFileSync(at('share/new.txt'), 'utf8'), 'hi');
+  await until(`${labelled('.visits li', 'new.txt')} != null`, 'the visit');
+  expect(await js(`${labelled('.git-chip', 'اشتراک')} != null`), 'no sign in the status bar');
+  await shot('38-sharing');
+  // The page as others see it, with its own script sending a file.
+  const { targetId } = await cdp('Target.createTarget', { url: base });
+  const list = await (await fetch(`http://127.0.0.1:${debugging}/json`)).json();
+  const guest = new WebSocket(list.find(p => p.id === targetId).webSocketDebuggerUrl);
+  await new Promise(r => { guest.onopen = r; });
+  let n = 0;
+  const wait = new Map();
+  guest.onmessage = ({ data }) => { const m = JSON.parse(data); wait.get(m.id)?.(m.result); };
+  const tell = (method, params = {}) => new Promise(done => { wait.set(++n, done); guest.send(JSON.stringify({ id: n, method, params })); });
+  const there = async expression => (await tell('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+  await tell('Emulation.setDeviceMetricsOverride', { width: 390, height: 720, deviceScaleFactor: 2, mobile: true });
+  await until(() => there(`document.readyState === 'complete' && !!document.querySelector('#add')`), 'the page of a phone');
+  await there(`(() => { const d = new DataTransfer(); d.items.add(new File(['from a phone'], 'از گوشی.txt')); const p = document.querySelector('#pick'); p.files = d.files; p.onchange(); })()`);
+  await until(() => has('share/از گوشی.txt'), 'a file from the phone');
+  await until(() => there(`document.querySelectorAll('main > ul:last-child li').length === 3`), 'the list again');
+  fs.writeFileSync(path.join(shots, '39-guest.png'), Buffer.from((await tell('Page.captureScreenshot')).data, 'base64'));
+  guest.close();
+  await cdp('Target.closeTarget', { targetId });
+  await click(labelled('.shared button', 'پایان'));
+  await until(`!!document.querySelector('.lan .idle')`, 'nothing shared');
+  await until(() => fetch(base).then(() => false, () => true), 'the port is closed');
+  await click(`document.querySelector('#panel header .tool:last-child')`);
+  await until(`document.querySelector('#panel').hidden`);
+  await sleep(200); // The files take the room of the panel.
+  await click(cell('share'));
+  await until(async () => Q(await chosen()) === Q(['share']), 'the folder is chosen');
+  await key('Delete');
+  await until(() => !has('share'), 'cleaned up');
 });
 await check('two panes: keyboard, copy across, drag across, both stay fresh', async () => {
   write('left/one.txt', '1');
@@ -1577,13 +1696,13 @@ await check('only Linux gets corners and an edge of our own', async () => {
       window.fetch = async (url, ...more) => { const reply = await real(url, ...more);
         return String(url).endsWith('/call/start') ? Response.json({ ...await reply.json(), platform: '${system}' }) : reply; }; }` });
     await cdp('Page.reload');
-    await until(`document.documentElement.classList.contains('framed') && !!${cell('main.rs')}`, system);
+    await until(`!!document.documentElement?.classList.contains('framed') && !!${cell('main.rs')}`, system);
     same(await edge(), ['0px', 'none']);
     if (system === 'windows') await shot('35-windows');
     await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   }
   await cdp('Page.reload');
-  await until(`!document.documentElement.classList.contains('framed') && !!${cell('main.rs')}`, 'linux again');
+  await until(`document.documentElement?.classList.contains('framed') === false && !!${cell('main.rs')}`, 'linux again');
 });
 await check('English, dark', async () => {
   const pick = async text => { await click(`document.querySelector('[data-icon=gear]')`); await click(labelled('.menu button', text)); await quiet(); };

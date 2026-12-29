@@ -1,4 +1,4 @@
-import { $, el, onLeave } from './dom.js';
+import { $, copyText, el, onLeave } from './dom.js';
 import { appWindow, call, clipboard, dragOut, onDragIn, onEvent } from './backend.js';
 import { Grid } from './grid.js';
 import { extension, glyph, kindOf } from './icons.js';
@@ -14,6 +14,8 @@ import { openServer } from './server.js';
 import { openAbout, startAbout } from './about.js';
 import { dockerChip, dockerEvent, dockerLook, openDocker, startDocker, toggleDocker } from './docker.js';
 import { gitChip, gitLook, gitMark, openGit, startGit, toggleGit } from './git.js';
+import { openGlass, paintGlass, startGlass } from './glass.js';
+import { lanChip, lanEvent, openLan, share, startLan } from './lan.js';
 import { hidePanel, panelButton, startPanel } from './panel.js';
 import { baseName, parentOf as folderOf, setPlatform } from './paths.js';
 import { ask, clearToast, closeLayer, isLooking, isOpen, look, menu, showError, showProblems, toast } from './dialogs.js';
@@ -193,6 +195,7 @@ async function loadNow({ quiet = false } = {}) {
   const known = new Set(state.data.items.map(i => i.path));
   if (tab.view !== 'cols') state.selection = new Set([...state.selection].filter(p => known.has(p)));
   watch();
+  if (live?.shows === state) remember();
   draw();
   tab.stale = false;
   noteRecent(state.path);
@@ -232,7 +235,8 @@ const SORTS = {
 };
 
 function visible(items) {
-  const shown = settings.hidden ? [...items] : items.filter(i => !i.hidden);
+  const { asked } = here();
+  const shown = settings.hidden ? [...items] : items.filter(i => !i.hidden || asked?.has(i.path));
   if (SORTS[settings.sort]) shown.sort(SORTS[settings.sort]);
   if (settings.desc) shown.reverse();
   // Folders first, as on Windows and Linux. The sort is stable.
@@ -248,6 +252,8 @@ const hostOf = own => {
     thumbs: () => state().path !== TRASH,
     covers: () => settings.covers,
     badge: item => gitMark(item) ?? gitBadge(state().git?.[item.path]),
+    cursor: grid => (state().cursor ? grid.items.findIndex(i => i.path === state().cursor) : -1),
+    resized: hitAim,
   };
 };
 
@@ -289,6 +295,7 @@ function draw() {
   redrawSidebar();
   drawContent();
   drawStatus();
+  hitAim();
 }
 
 const redrawSidebar = () => drawSidebar(here().path, { go, redraw: redrawSidebar, health: openHealth, more: diskMenu, connect: connectServer, tagMenu, newTag: () => makeTag() });
@@ -491,6 +498,7 @@ function drawContent() {
     const at = grid.items.findIndex(i => grid.host.isSelected(i));
     if (columns && at >= 0) grid.reveal(at);
   }
+  live.shows = state;
   live.scroller.scrollTop = state.scroll;
   live.draw();
   if (!quietDraw && !isOpen() && !/^(INPUT)$/.test(document.activeElement?.tagName)) live.scroller.focus();
@@ -619,13 +627,14 @@ function drawStatus() {
     left = tab.search.done ? t(tab.search.limited ? 'limited' : 'found', { n: total }) : t('searching', { n: total });
   }
   const right = tab.search ? t('searchNote') : state.data.free != null ? t('free', { size: i18n.size(state.data.free) }) : '';
-  $('#status').replaceChildren(el('span', {}, left), gitChip() ?? '', dockerChip() ?? '', el('span', {}, right));
+  $('#status').replaceChildren(el('span', {}, left), gitChip() ?? '', dockerChip() ?? '', lanChip() || '', el('span', {}, right));
 }
 
 function setView(view) {
   tab.view = settings.view = view;
   tab.columns = [];
   save();
+  live.shows = null; // The old place means nothing in the new view.
   here().scroll = 0;
   load();
 }
@@ -673,12 +682,12 @@ function selectionChanged() {
   }
 }
 
-function select(paths, cursor = paths[0]) {
+function select(paths, cursor = paths[0], middle = false) {
   const state = here();
   state.selection = new Set(paths);
   state.anchor = state.cursor = cursor ?? null;
   const i = live.items.findIndex(item => item.path === cursor);
-  if (i >= 0) live.reveal(i);
+  if (i >= 0) live.reveal(i, middle);
   selectionChanged();
 }
 
@@ -1087,15 +1096,7 @@ function rename() {
 
 async function copyPath() {
   const text = (selected().map(i => i.path).join('\n')) || here().path;
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = el('textarea', { value: text });
-    document.body.append(area);
-    area.select();
-    document.execCommand('copy');
-    area.remove();
-  }
+  await copyText(text);
   toast(t('pathCopied'));
 }
 
@@ -1153,7 +1154,7 @@ function showPalette() {
   const commands = [
     ['newFolder', newFolder], ['newFile', () => newFileMenu(innerWidth / 2, 120)], ['sort', () => sortMenu(innerWidth / 2, 120)], ['newTab', () => openTab(here().path)], ['backup', openBackups],
     ['space', () => openSpace(folder)], ['leftovers', () => openLeftovers(folder)], ['twins', () => openTwins(folder)],
-    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['two', toggleTwo], ['git', () => openGit(folder)], ['docker', () => openDocker(folder)], ['about', openAbout], ['covers', toggleCovers], ['as-default', toggleDefault], ['terminal', guard(() => call('terminal', { path: folder }))],
+    ['health', () => openHealth(diskOf(folder)?.device)], ['connect-server', connectServer], ['n-title', openLan], ['glass', openGlass], ['two', toggleTwo], ['git', () => openGit(folder)], ['docker', () => openDocker(folder)], ['about', openAbout], ['covers', toggleCovers], ['as-default', toggleDefault], ['terminal', guard(() => call('terminal', { path: folder }))],
     ['trash', () => go(TRASH)], ['showHidden', toggleHidden], ['undo', undo],
     ['tiles', () => setView('tiles')], ['list', () => setView('list')], ['cols', () => setView('cols')],
     ['light', () => setTheme('light')], ['dark', () => setTheme('dark')], ['auto', () => setTheme('auto')], ['language', switchLanguage],
@@ -1218,6 +1219,7 @@ function contextMenu(event, grid) {
       { icon: 'twins', label: t('copy'), run: () => toClipboard(false), keys: key('Ctrl+C') },
       { icon: 'add', label: t('duplicate'), run: () => transfer(selected().map(i => i.path), here().path, true), keys: key('Ctrl+D'), off: !!tab.search || noFolder() },
       { icon: 'list', label: t('copyPath'), run: copyPath, keys: key('Ctrl+Shift+C') },
+      { icon: 'share', label: t('n-share'), run: () => share(selected().map(i => i.path)) },
       !!other && { icon: 'two', label: t('copyOther'), run: () => toOther(true), keys: 'F6' },
       !!other && { icon: 'two', label: t('moveOther'), run: () => toOther(false), keys: 'Shift+F6' },
       null,
@@ -1236,6 +1238,7 @@ function contextMenu(event, grid) {
       { icon: 'order', label: t('sort'), run: () => sortMenu(event.clientX, event.clientY) },
       { icon: 'check', label: t('selectAll'), run: selectAll, keys: key('Ctrl+A') },
       { icon: 'list', label: t('copyPath'), run: copyPath },
+      { icon: 'share', label: t('n-here'), run: () => share([here().path]), off: noFolder() },
       { icon: 'terminal', label: t('terminal'), run: guard(() => call('terminal', { path: here().path })), off: noFolder() },
       { icon: 'refresh', label: t('refresh'), run: () => load(), keys: 'F5' },
     ];
@@ -1254,6 +1257,7 @@ function optionsMenu(button) {
     { icon: 'find', label: t('palette'), keys: key('Ctrl+K'), run: showPalette },
     null,
     { icon: 'server', label: t('connect-server'), run: connectServer },
+    { icon: 'share', label: t('n-title'), run: openLan },
     { icon: 'backup', label: t('backup'), run: openBackups },
     { icon: 'space', label: t('space'), run: () => openSpace(here().path), off: noFolder() },
     { icon: 'broom', label: t('leftovers'), run: () => openLeftovers(here().path), off: noFolder() },
@@ -1261,7 +1265,8 @@ function optionsMenu(button) {
     { icon: 'branch', label: t('git'), run: () => openGit(here().path), off: noFolder() },
     { icon: 'docker', label: t('docker'), run: () => openDocker(noFolder() ? home : here().path) },
     { icon: 'pulse', label: t('health'), run: () => openHealth(diskOf(here().path)?.device), off: noFolder() || !diskOf(here().path)?.device },
-    null, theme('auto', 'desktop'), theme('light', 'light'), theme('dark', 'dark'), null,
+    null, theme('auto', 'desktop'), theme('light', 'light'), theme('dark', 'dark'),
+    { icon: 'glass', label: t('glass'), on: settings.glass.on, run: openGlass }, null,
     { icon: 'docker', label: t('d-marks'), on: settings.docker !== false, run: () => toggleDocker(noFolder() ? null : here().path) },
     { icon: 'branch', label: t('g-marks'), on: settings.git !== false, run: () => toggleGit(noFolder() ? null : here().path) },
     asDefault.can && { icon: 'home', label: t('as-default'), on: asDefault.on, run: toggleDefault },
@@ -1291,13 +1296,49 @@ const toggleDefault = guard(async () => {
   await ask({ title: t('default-on'), text: t('default-waits'), buttons: [{ label: t('ok'), value: true, style: 'main' }] });
 });
 
-/** Another program wants to show files. */
-async function showFor({ path, select: files }) {
+/** Files that another program wants to show. They stay chosen and in the middle, also
+ * when the window gets its size or the file appears a moment later, until the person
+ * does something or a few seconds are over. */
+let aim = null;
+let asked = null; // A wish that came before the window was ready.
+
+function aimAt(paths) {
+  const state = here();
+  state.asked = new Set(paths); // Shown even if it is a hidden file.
+  aim = { state, paths, until: null };
+}
+
+function hitAim() {
+  if (!aim || aim.state !== here() || tab.search) return;
+  const there = new Set(live.items.map(i => i.path));
+  const found = aim.paths.filter(p => there.has(p));
+  if (!found.length) return;
+  aim.until ??= performance.now() + 10000;
+  if (performance.now() > aim.until) return dropAim();
+  select(found, found[0], true);
+}
+
+function dropAim() {
+  aim = null;
+}
+
+/** Another program wants to show a folder, or files in it. */
+function showFor(wish) {
+  if (!tab) {
+    asked = wish;
+    return;
+  }
+  const { path, select: files } = wish;
   const unused = tabs.length === 1 && tab.history.length === 1 && here().path === home;
-  if (unused) go(path);
-  else if (here().path !== path || tab.search) openTab(path);
-  await latest;
-  if (files.length) select(files);
+  const open = [tab, ...tabs].find(one => one.history[one.at].path === path);
+  if (isLooking()) closeLayer();
+  if (open === tab) {
+    cancelSearch();
+    load(); // The file may be newer than what is shown.
+  } else if (open) showTab(open);
+  else if (unused) go(path);
+  else openTab(path);
+  if (files.length) aimAt(files);
 }
 
 function toggleHidden() {
@@ -1410,6 +1451,7 @@ function onKey(event) {
 function applyTheme() {
   const dark = settings.theme === 'dark' || (settings.theme === 'auto' && matchMedia('(prefers-color-scheme:dark)').matches);
   document.documentElement.classList.toggle('dark', dark);
+  paintGlass();
 }
 
 function drawLights() {
@@ -1437,6 +1479,8 @@ function backendEvent(event) {
     dockerEvent(event);
   } else if (event.type === 'show') {
     showFor(event);
+  } else if (event.type === 'lan') {
+    lanEvent();
   } else if (event.type === 'scan') {
     scanEvent(event);
   } else if (event.type === 'job') {
@@ -1502,6 +1546,8 @@ async function start() {
   setPlatform(platform);
   document.documentElement.classList.toggle('native', mac());
   document.documentElement.classList.toggle('framed', platform !== 'linux');
+  startGlass(settings, save);
+  startLan({ redraw: () => tab && live && here().data && drawStatus(), here: () => (noFolder() ? null : here().path) });
   setPlaces(info.places);
   home = info.places.find(p => p.kind === 'home')?.path ?? '/';
   setActions({ go, disks: allDisks, home: () => home, changed: async () => { await refreshDisks(); redrawSidebar(); } });
@@ -1526,9 +1572,11 @@ async function start() {
   appWindow.onClose(closing);
   watchDisks();
   setInterval(watchDisks, 5000);
+  for (const type of ['pointerdown', 'wheel', 'keydown']) addEventListener(type, dropAim, { capture: true, passive: true });
   spot = $('#content');
   openTab(info.first ?? home);
-  latest?.then(() => info.select?.length && select(info.select));
+  if (info.select?.length) aimAt(info.select);
+  if (asked) showFor(asked);
   if (settings.two) toggleTwo();
   const look = async () => { await refreshHealth(); if (!busy()) redrawSidebar(); };
   look();

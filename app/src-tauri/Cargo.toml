@@ -16,7 +16,8 @@ drag = "2"
 pro-file-files.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+# macOS lets light through a window only with this one.
+tauri = { version = "2", features = ["macos-private-api"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"

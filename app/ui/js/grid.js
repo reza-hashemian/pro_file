@@ -38,7 +38,7 @@ export class Grid {
   /** `mode` is tiles, list or simple (one column of names). */
   constructor(mode, host) {
     this.mode = mode;
-    this.host = host; // { isSelected, isCut, thumbs, covers }
+    this.host = host; // { isSelected, isCut, thumbs, covers, cursor, resized }
     this.items = [];
     this.cells = new Map();
     this.perRow = 1;
@@ -65,10 +65,23 @@ export class Grid {
   }
 
   layout() {
+    const { scrollTop, clientWidth, clientHeight } = this.scroller;
+    const [before, height] = [this.width, this.height ?? 0];
+    const resized = before !== undefined && (clientWidth !== before || clientHeight !== height);
+    // What to keep in sight: the chosen file if it was, or else the first row.
+    const first = Math.max(0, Math.floor((scrollTop - this.top) / this.rowHeight)) * this.perRow;
+    const cursor = resized ? this.host.cursor?.(this) ?? -1 : -1;
+    const at = this.top + Math.floor(cursor / this.perRow) * this.rowHeight;
+    const seen = cursor >= 0 && at + this.rowHeight > scrollTop && at < scrollTop + height;
+    const columns = this.perRow;
     // Changing the height can add or remove the scroll bar, which changes the width.
     for (let i = 0; i < 2 && this.scroller.clientWidth !== this.width; i++) this.measure();
     this.setHeight();
+    this.height = clientHeight;
+    if (resized && columns !== this.perRow && scrollTop > 0) this.scroller.scrollTop = this.top + Math.floor(first / this.perRow) * this.rowHeight;
+    if (seen) this.reveal(cursor);
     this.draw();
+    if (resized) this.host.resized?.();
   }
 
   measure() {
@@ -177,10 +190,12 @@ export class Grid {
     for (const [i, cell] of this.cells) this.mark(cell, this.items[i]);
   }
 
-  reveal(i) {
+  /** Scrolls no further than needed, or puts the file in the middle. */
+  reveal(i, middle = false) {
     const top = this.top + Math.floor(i / this.perRow) * this.rowHeight;
     const view = this.scroller;
-    if (top < view.scrollTop) view.scrollTop = top - this.top;
+    if (middle) view.scrollTop = top - (view.clientHeight - this.rowHeight) / 2;
+    else if (top < view.scrollTop) view.scrollTop = top - this.top;
     else if (top + this.rowHeight > view.scrollTop + view.clientHeight) view.scrollTop = top + this.rowHeight - view.clientHeight + this.top;
     this.draw();
   }

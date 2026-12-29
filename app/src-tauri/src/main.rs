@@ -6,7 +6,8 @@ mod share;
 use pro_file_files::{App, read_address};
 use serde_json::Value;
 use tauri::async_runtime::spawn_blocking;
-use tauri::{Emitter, Manager, RunEvent, State, http};
+use tauri::window::{Effect, EffectsBuilder};
+use tauri::{Emitter, Manager, RunEvent, State, Theme, WebviewWindow, http};
 
 #[tauri::command]
 async fn call(app: State<'_, App>, name: String, input: Value) -> Result<Value, Value> {
@@ -16,6 +17,23 @@ async fn call(app: State<'_, App>, name: String, input: Value) -> Result<Value, 
         .await
         .map_err(|e| Value::String(e.to_string()))?
         .map_err(|e| serde_json::to_value(e).unwrap_or_default())
+}
+
+/// Blur behind the window. Linux has none; the window helps itself there.
+#[tauri::command]
+fn glass(window: WebviewWindow, on: bool, theme: Option<Theme>) -> Result<(), String> {
+    if cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let effect = if cfg!(target_os = "macos") {
+        Effect::Sidebar
+    } else {
+        Effect::Acrylic
+    };
+    // Dark letters need light glass, also when the system itself is dark.
+    let _ = window.set_theme(theme.filter(|_| on));
+    let effects = on.then(|| EffectsBuilder::new().effect(effect).build());
+    window.set_effects(effects).map_err(|e| e.to_string())
 }
 
 fn picture(app: &App, address: &str) -> http::Response<Vec<u8>> {
@@ -28,6 +46,24 @@ fn picture(app: &App, address: &str) -> http::Response<Vec<u8>> {
         Err(_) => response.status(404).body(Vec::new()),
     }
     .expect("valid headers")
+}
+
+/// Wayland lets a window come to the front only with the leave that the other
+/// program was given for the click.
+fn come_forward(window: &WebviewWindow, leave: &str) {
+    #[cfg(target_os = "linux")]
+    if !leave.is_empty() {
+        let (own, leave) = (window.clone(), leave.to_owned());
+        let _ = window.run_on_main_thread(move || {
+            use gtk::prelude::GtkWindowExt;
+            if let Ok(own) = own.gtk_window() {
+                own.set_startup_id(&leave);
+            }
+        });
+    }
+    let _ = leave;
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }
 
 fn main() {
@@ -48,8 +84,7 @@ fn main() {
                 if event["type"] == "show"
                     && let Some(window) = handle.get_webview_window("main")
                 {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
+                    come_forward(&window, event["leave"].as_str().unwrap_or_default());
                 }
                 let _ = handle.emit("pro-file", event);
             });
@@ -70,6 +105,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             call,
+            glass,
             share::clipboard_read,
             share::clipboard_write,
             share::drag_out

@@ -53,7 +53,18 @@ Want to write the rules yourself? **[Writing backup rules](docs/rules.md)** expl
 - Undo for copying, moving, renaming and the trash
 - Backup, Git and the other tools open beside the files and keep their results while you browse
 - SMB and SFTP servers in the sidebar
+- A glass look, if you like it, as strong as you like it
 - Light and dark, English and Persian, with full right-to-left layout
+
+## Share files on your network
+
+Right-click a file or folder and choose **Share on the network**. A phone scans the code, any other device opens the address in its browser. Nothing has to be installed there.
+
+- Whole folders can be taken as one file, and films play right in the browser
+- Let others send files into the folder too, if you allow it. They never replace a file
+- See who opened, took or sent something, and stop at any time
+
+The address cannot be guessed and only works inside your own network. Hidden files stay out. The files are sent without encryption, so share only on networks you trust. If the address does not open, allow port 4870 in your firewall.
 
 ## Git beside your files
 
@@ -138,13 +149,15 @@ The app is not signed, so Windows and macOS warn the first time. On Windows choo
 | Git page | yes, needs Git | yes, needs Git | yes, needs Git |
 | Docker page | yes, needs Docker Compose | yes, untested | yes, untested |
 | Default file manager | yes | yes, untested | not possible |
+| Sharing on the network | yes | yes, untested | yes, untested |
+| Glass look | blurred wallpaper, or clear | real blur, untested | real blur, untested |
 
 > [!NOTE]
 > This is an early version, tested mostly on Linux. Try it on files you have a copy of.
 
 ### As the default file manager
 
-Open the menu with the sliders and turn on **Default file manager**. Folders then open in Pro File, and so does *Show in folder* in browsers. If your earlier file manager is still running, log out and in once. Turning it off brings the earlier default back. The window in which a browser lets you choose a file to upload belongs to your desktop and stays as it is.
+Open the menu with the sliders and turn on **Default file manager**. Folders then open in Pro File, and so does *Show in folder* in browsers and chats, with the file chosen and in view. If your earlier file manager is still running, it goes on answering until it ends. Turning it off brings the earlier default back. The window in which a browser lets you choose a file to upload belongs to your desktop and stays as it is.
 
 The app goes online only when you ask it to: for servers, Git, and *Check for updates* on the page *About Pro File*, which can also check once a day.
 

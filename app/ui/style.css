@@ -216,7 +216,7 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .one h3{margin:0 0 6px;font-size:15px}.one .words{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}.one code{user-select:text;-webkit-user-select:text}.one small{display:flex;flex-wrap:wrap;gap:6px}
 .new-branch{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}.new-branch input{grid-column:1/-1;height:32px;padding:0 10px}.new-branch .btn{height:30px}
 .new-branch label{display:flex;align-items:center;gap:8px;min-width:0;color:var(--ink2);white-space:nowrap}
-.new-branch select{flex:1;min-width:0;height:30px;padding:0 9px;font:inherit;color:var(--ink);background:var(--field);border:0;border-radius:7px;box-shadow:inset 0 0 0 1px var(--line);text-overflow:ellipsis}
+:is(.new-branch,.lan) select{flex:1;min-width:0;height:30px;padding:0 9px;font:inherit;color:var(--ink);background:var(--field);border:0;border-radius:7px;box-shadow:inset 0 0 0 1px var(--line);text-overflow:ellipsis}
 .all-done{display:flex;flex-direction:column;align-items:center;text-align:center;padding:44px 16px}
 .all-done i{display:grid;place-items:center;width:84px;height:84px;margin-bottom:16px;border-radius:50%;color:var(--ok);background:color-mix(in srgb,var(--ok) 15%,transparent)}
 .all-done svg{width:46px;height:46px}.all-done b{font-size:15px}.all-done p{margin:4px 0 0;color:var(--ink2)}
@@ -226,6 +226,34 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .about{text-align:center}.about>img{margin:18px auto 8px;display:block}.about h3{margin:0;font-size:18px}.about .acts{justify-content:center}.about h4{margin-top:26px}.about>.link{margin:4px auto;text-align:center}
 .about .dim{display:flex;justify-content:center;align-items:center;gap:8px}.about .good{color:var(--ok);font-weight:600}.daily{display:flex;justify-content:center;align-items:center;gap:8px;margin-top:16px}
 .fresh{margin:14px 0;padding:12px 14px;border-radius:9px;background:color-mix(in srgb,var(--accent) 12%,transparent)}.fresh pre{margin:8px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px;text-align:start;user-select:text;-webkit-user-select:text}
+
+/* glass: how solid each part stays is set by the person */
+:root.glass{--side:color-mix(in srgb,#ebebef var(--side-solid),transparent);--win:color-mix(in srgb,#fff var(--files-solid),transparent);--bar:color-mix(in srgb,#fafafb var(--bar-solid),transparent);
+  --stripe:#0000000a;--line:#0000001f;--field:#ffffffb0;--ink2:#4e4e55}
+:root.glass.dark{--side:color-mix(in srgb,#29292c var(--side-solid),transparent);--win:color-mix(in srgb,#1e1e20 var(--files-solid),transparent);--bar:color-mix(in srgb,#2c2c2f var(--bar-solid),transparent);
+  --stripe:#ffffff0a;--line:#ffffff24;--field:#00000059;--ink2:#bcbcc4}
+.glass #window{background:none}.glass #content{background:var(--win)}
+.frost #window::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--backdrop,linear-gradient(135deg,#b9d3f5,#e3d3f2 55%,#f6dcd0)) center/cover}
+.frost.dark #window::before{background:var(--backdrop,linear-gradient(135deg,#16283f,#2d2340 55%,#3a2622)) center/cover}
+/* Light on the upper edge, as on real glass. */
+.glass #window::after{box-shadow:inset 0 0 0 1px var(--edge),inset 0 1.5px 0 #ffffff59}.glass.dark #window::after{box-shadow:inset 0 0 0 1px var(--edge),inset 0 1.5px 0 #ffffff2e}
+.glass #panel{background:color-mix(in srgb,var(--pop) var(--bar-solid),transparent)}
+.glass .pic img{background:none}
+/* Pages with text to read, and what lies on top of others, stay solid. */
+.glass :is(.box,.menu,.note,.look){--field:#fff;--line:#dcdce1}.glass.dark :is(.box,.menu,.note,.look){--field:#1a1a1c;--line:#3d3d42}
+@media (max-width:920px){.glass #panel{background:var(--pop)}}
+.glass-page .first{border-top:0}.glass-more{margin-top:10px}.glass-more.off{opacity:.45}
+.much{display:grid;grid-template-columns:auto minmax(0,1fr) 44px;align-items:center;gap:12px;padding:12px 0}.much input{width:100%;accent-color:var(--accent)}.much output{text-align:end}
+
+/* sharing */
+.shared{padding:14px 0 6px;border-top:1px solid var(--line)}.shared:first-child{border-top:0;padding-top:0}
+.shared .title{display:flex;align-items:center;gap:9px}.shared .title svg{width:18px;height:18px;color:var(--accent)}.shared .title b{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}
+.reach{display:flex;gap:16px;align-items:center;margin:14px 0}.reach canvas{width:148px;height:148px;flex:none;border-radius:10px;image-rendering:pixelated}
+.reach>div{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:9px}.reach p{color:var(--ink2)}
+.reach output{font-weight:600;overflow-wrap:anywhere;text-align:left;user-select:text;-webkit-user-select:text}
+.visits{list-style:none;margin:8px 0 0;padding:0;font-size:12px}.visits li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line)}.visits span{min-width:0;overflow-wrap:anywhere}.visits small{color:var(--ink2);flex:none}
+.lan .entry{display:grid;gap:5px;margin-bottom:14px;color:var(--ink2)}
+.lan>.dim{margin-top:12px}.lan .idle i{color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}.lan .idle .btn{margin-top:16px}.lan .idle svg{width:40px;height:40px}
 
 /* pages beside the files */
 #panel{position:relative;width:var(--panel);min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--pop);border-inline-start:1px solid var(--line)}
@@ -424,6 +452,8 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .paths{margin:4px 0;padding:0;list-style:none;max-height:140px;overflow:auto;color:var(--ink2);font-size:12px;user-select:text;-webkit-user-select:text}
 .menu{position:absolute;min-width:220px;max-height:calc(100% - 12px);overflow:auto;background:var(--pop);border-radius:11px;padding:5px;box-shadow:0 10px 34px #0005,0 0 0 .5px var(--line)}
 .menu [role=menuitem]{display:flex;align-items:center;width:100%;min-height:28px;gap:9px;padding:3px 9px;border-radius:6px;text-align:start}
+/* The longest one still fits in a window of the usual height. */
+.menu:has(>:nth-child(23)) [role=menuitem]{min-height:26px;padding-block:2px}
 .menu [role=menuitem]>span{flex:1;padding-inline-end:22px;white-space:nowrap}
 .menu i{width:16px;height:16px;flex:none;color:var(--ink2)}.menu i svg{width:16px;height:16px}.menu svg.on{width:14px;height:14px}
 /* Only the focused one: the pointer moves the focus. */
@@ -460,7 +490,7 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .detail{margin:10px 0 6px;padding:10px 13px 13px;border-radius:9px;background:var(--hover);min-width:0}
 .detail table{border-collapse:collapse;width:100%;font-size:12px}.detail th{font-weight:400;color:var(--ink2);text-align:start;vertical-align:top;padding:3px 0;padding-inline-end:14px;white-space:nowrap;width:1%}.detail td{padding:3px 0;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .detail h4{margin:14px 0 5px}
-.live{margin-bottom:10px}.past{display:flex;align-items:flex-end;gap:2px;height:44px;margin-bottom:8px;border-bottom:1px solid var(--line)}.past i{flex:0 1 8px;border-radius:2px 2px 0 0;background:var(--accent)}
+.docker .live{margin-bottom:10px}.past{display:flex;align-items:flex-end;gap:2px;height:44px;margin-bottom:8px;border-bottom:1px solid var(--line)}.past i{flex:0 1 8px;border-radius:2px 2px 0 0;background:var(--accent)}
 .flow{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:12px}.flow small{display:block;color:var(--ink2);font-size:11px}
 .mount{display:flex;align-items:center;gap:9px;padding:5px 0;border-top:1px solid var(--line);font-size:12px}.mount>svg{width:15px;height:15px;flex:none;color:var(--accent)}.mount>div{flex:1;min-width:0;overflow-wrap:anywhere}.mount small{display:block;color:var(--ink2);font-size:11.5px}.mount .link{flex:none}
 .scroll-x{overflow-x:auto}.processes{font:11.5px/1.5 "JetBrains Mono","DejaVu Sans Mono",monospace!important}.processes td{white-space:nowrap;padding-right:12px!important}

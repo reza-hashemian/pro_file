@@ -1,6 +1,8 @@
 //! Everything the window does with files. The window itself only draws.
 
 mod api;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+mod backdrop;
 mod backups;
 mod batches;
 // Every system draws covers in its own way and leaves the others unused.
@@ -12,8 +14,10 @@ mod error;
 mod git;
 mod health;
 mod insight;
+mod lan;
 mod list;
 mod ops;
+mod page;
 mod places;
 mod preview;
 mod search;

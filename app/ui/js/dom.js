@@ -19,4 +19,17 @@ export function onLeave(input, run) {
   input.addEventListener('blur', () => { if (document.activeElement !== input) run(); });
 }
 
+/** Also where the page has no right to the clipboard of its own. */
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = el('textarea', { value: text });
+    document.body.append(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+}
+
 export const $ = selector => document.querySelector(selector);

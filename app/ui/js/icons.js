@@ -18,6 +18,7 @@ const GLYPHS = {
   plus: line('M2 4.2A1.2 1.2 0 0 1 3.2 3h2.6l1.5 1.6h5.5A1.2 1.2 0 0 1 14 5.8v6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8zM8 7v4M6 9h4'),
   order: line('M4.5 3v10M2 10.5l2.5 2.5 2.5-2.5M9 4h5M9 8h4M9 12h2.5'), file: line('M4 2h5l3 3v9H4zM9 2v3h3M8 7.5v4M6 9.5h4'),
   add: line('M8 3.5v9M3.5 8h9'), server: line('M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.5M5 11h.5'), two: line('M2 3h12v10H2zM8 3v10'),
+  glass: line('M2.5 3h11v10h-11zM5 9.500l3.500-4M7.500 10.500l3-3.500'), share: line('M1.800 6.300a8.800 8.800 0 0 1 12.400 0M4.200 9a5.400 5.400 0 0 1 7.600 0') + '<circle cx="8" cy="12" r="1.500" fill="currentColor"/>',
   panel: line('M2 3h12v10H2zM9.5 3v10M11.3 6h1M11.3 8.5h1'),
   eye: line('M1.5 8S4 3.7 8 3.7 14.5 8 14.5 8 12 12.3 8 12.3 1.5 8 1.5 8z') + '<circle cx="8" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/>',
   down: line('M8 3v10M4 9l4 4 4-4'), more: '<circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/>',

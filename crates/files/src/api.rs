@@ -17,8 +17,8 @@ use crate::ops::{self, Control, OnConflict, Transfer, check_name, check_not_insi
 use crate::text::Needle;
 use crate::trashcan::{self, Trashed};
 use crate::{
-    Item, Picture, covers, free_name, list, path_of, places, preview, search, server, tags,
-    token_of,
+    Item, Picture, backdrop, covers, free_name, list, path_of, places, preview, search, server,
+    tags, token_of,
 };
 
 type Send_ = dyn Fn(Value) + Send + Sync;
@@ -57,6 +57,7 @@ struct Inner {
     first: Mutex<First>,
     prepared: Mutex<Option<Prepared>>,
     docker: crate::docker::Runs,
+    lan: crate::lan::Lan,
     /// Kept while this program answers calls that are meant for a file manager.
     #[cfg(target_os = "linux")]
     calls: Mutex<Option<zbus::blocking::Connection>>,
@@ -255,6 +256,7 @@ impl App {
             first: Mutex::default(),
             prepared: Mutex::default(),
             docker: Default::default(),
+            lan: Default::default(),
             #[cfg(target_os = "linux")]
             calls: Mutex::default(),
         }));
@@ -317,6 +319,7 @@ impl App {
                 answer(tags::forget(&args::<Name>(input)?.name)?)
             }
             "covers" => answer(covers::able()),
+            "backdrop" => answer(backdrop::version()),
             "default" => answer(desktop::look()),
             "default_set" => {
                 #[derive(Deserialize)]
@@ -368,6 +371,7 @@ impl App {
             _ if name.starts_with("batch_") => self.batch(name, input),
             _ if name.starts_with("git_") => self.git_page(name, input),
             _ if name.starts_with("docker_") => self.docker(name, input),
+            _ if name.starts_with("lan_") => self.lan(name, input),
             // Only this address, whatever the window asks for.
             "site" => {
                 let page = format!(
@@ -390,6 +394,10 @@ impl App {
     pub fn picture(&self, address: &str) -> Result<Picture> {
         let (path, query) = address.split_once('?').unwrap_or((address, ""));
         let token = decode_bytes(path.trim_start_matches('/'));
+        // Not a path, those are whole.
+        if token == b"backdrop" {
+            return backdrop::picture(query.contains("dark=1"), &self.0.cache);
+        }
         let path = path_of(&String::from_utf8_lossy(&token))?;
         let edge = query
             .split('&')
@@ -411,6 +419,7 @@ impl App {
             drop(first);
             self.send(json!({
                 "type": "show", "path": token_of(&show.dir), "select": tokens(&show.select),
+                "leave": show.leave,
             }));
         } else {
             first.show = Some(show);
@@ -446,6 +455,10 @@ impl App {
 
     pub(crate) fn docker_runs(&self) -> &crate::docker::Runs {
         &self.0.docker
+    }
+
+    pub(crate) fn lan_shares(&self) -> &crate::lan::Lan {
+        &self.0.lan
     }
 
     pub(crate) fn prepared(&self) -> &Mutex<Option<Prepared>> {

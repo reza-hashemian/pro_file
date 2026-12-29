@@ -26,6 +26,13 @@ export function picture(item, edge) {
   return (bridge ? bridge.picture(item.path) : tauri.core.convertFileSrc(item.path, 'preview')) + query;
 }
 
+/** The blurred wallpaper. `version` changes with it. */
+export const backdrop = (dark, version) =>
+  new URL(`${bridge ? bridge.picture('backdrop') : tauri.core.convertFileSrc('backdrop', 'preview')}?dark=${dark ? 1 : 0}&v=${version}`, location.href).href;
+
+/** Blur behind the window, where the system has it. `theme` is light, dark or null for the system's. */
+export const nativeGlass = (on, theme) => tauri?.core.invoke('glass', { on, theme }).catch(console.warn);
+
 /** The system clipboard: { paths, cut }. No paths when it holds something else. */
 export const clipboard = bridge?.clipboard ?? {
   read: () => tauri.core.invoke('clipboard_read'),

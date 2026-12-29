@@ -29,6 +29,8 @@ pub fn set(on: bool) -> Result<()> {
 pub struct Show {
     pub dir: PathBuf,
     pub select: Vec<PathBuf>,
+    /// The other program's leave to come to the front, where the system wants one.
+    pub leave: String,
 }
 
 /// A path from the command line, or a `file:` address from another program.
@@ -46,13 +48,14 @@ pub fn read_address(text: &std::ffi::OsStr) -> Option<Show> {
     if path.is_dir() {
         return Some(Show {
             dir: path,
-            select: Vec::new(),
+            ..Show::default()
         });
     }
     path.symlink_metadata().ok()?;
     Some(Show {
         dir: path.parent()?.into(),
         select: vec![path],
+        leave: String::new(),
     })
 }
 
@@ -80,6 +83,7 @@ mod system {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use zbus::blocking::{Connection, connection, fdo::DBusProxy};
+    use zbus::fdo::RequestNameFlags;
 
     const ENTRY: &str = "pro-file-default.desktop";
     /// The name under which every desktop asks to see files in their folder.
@@ -248,14 +252,16 @@ mod system {
 
     #[zbus::interface(name = "org.freedesktop.FileManager1")]
     impl<F: Fn(Show) + Send + Sync + 'static> FileManager<F> {
-        fn show_folders(&self, uris: Vec<String>, _startup_id: String) {
-            for show in uris.iter().filter_map(|uri| read_address(uri.as_ref())) {
+        fn show_folders(&self, uris: Vec<String>, startup_id: String) {
+            for mut show in uris.iter().filter_map(|uri| read_address(uri.as_ref())) {
+                show.leave.clone_from(&startup_id);
                 (self.0)(show);
             }
         }
 
-        fn show_items(&self, uris: Vec<String>, _startup_id: String) {
-            for show in by_folder(&uris) {
+        fn show_items(&self, uris: Vec<String>, startup_id: String) {
+            for mut show in by_folder(&uris) {
+                show.leave.clone_from(&startup_id);
                 (self.0)(show);
             }
         }
@@ -279,6 +285,7 @@ mod system {
                 show = Show {
                     select: vec![show.dir],
                     dir: parent,
+                    ..show
                 };
             }
             match all.iter_mut().find(|s| s.dir == show.dir) {
@@ -298,8 +305,10 @@ mod system {
             .ok()?
             .build()
             .ok()?;
+        // The default flags would give up when the name is taken, and lose it for good
+        // to the next window. With only this one the bus keeps a place in the queue.
         connection
-            .request_name_with_flags(NAME, Default::default())
+            .request_name_with_flags(NAME, RequestNameFlags::ReplaceExisting.into())
             .ok()?;
         Some(connection)
     }
