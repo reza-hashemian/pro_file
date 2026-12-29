@@ -47,11 +47,23 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+# The macro for COM objects names this one.
+windows-core = "0.61"
 
 [dev-dependencies]
 # Only the tests make archives.
 lzma-rust2 = { version = "0.27", features = ["encoder"] }
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }
 tempfile = "3"
+
+[[test]]
+name = "show_in_folder"
+harness = false

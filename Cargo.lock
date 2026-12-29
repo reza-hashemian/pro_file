@@ -3713,7 +3713,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "arboard",
  "drag",
@@ -3727,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "clap",
  "pro-file-rules",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-disk"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "pro-file-sync",
@@ -3752,7 +3752,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-files"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "blake3",
  "bzip2",
@@ -3781,6 +3781,7 @@ dependencies = [
  "trash",
  "unrar_sys",
  "windows 0.61.3",
+ "windows-core 0.61.2",
  "xattr",
  "zbus",
  "zip",
@@ -3788,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-rules"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "globset",
  "ignore",
@@ -3801,7 +3802,7 @@ dependencies = [
 
 [[package]]
 name = "pro-file-sync"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "age",
  "blake3",

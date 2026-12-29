@@ -75,6 +75,13 @@ fn main() {
     let first = std::env::args_os()
         .nth(1)
         .and_then(|arg| read_address(&arg));
+    // Windows says a moment later which files in the folder are meant, and does
+    // not wait until the window is there.
+    #[cfg(windows)]
+    let choices = first
+        .as_ref()
+        .filter(|show| show.select.is_empty())
+        .map(|show| pro_file_files::choices(&show.dir));
     tauri::Builder::default()
         .setup(move |tauri| {
             let handle = tauri.handle().clone();
@@ -90,6 +97,10 @@ fn main() {
             });
             if let Some(show) = first {
                 app.show(show);
+            }
+            #[cfg(windows)]
+            if let Some(choices) = choices {
+                app.show_choices(choices);
             }
             tauri.manage(app.clone());
             std::thread::spawn(move || app.answer_calls());

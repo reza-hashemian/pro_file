@@ -152,7 +152,7 @@ The app is not signed, so Windows and macOS warn the first time. On Windows choo
 | Docker page | yes, needs Docker Compose | yes, untested | yes, untested |
 | Open with another program | yes | yes, untested | yes, untested |
 | Extracting archives | yes | yes, window untested | yes, window untested |
-| Default file manager | yes | yes, untested | not possible |
+| Default file manager | yes | yes | not possible |
 | Sharing on the network | yes | yes, untested | yes, untested |
 | Glass look | blurred wallpaper, or clear | real blur, untested | real blur, untested |
 

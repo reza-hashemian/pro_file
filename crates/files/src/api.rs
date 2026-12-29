@@ -459,6 +459,26 @@ impl App {
         }
     }
 
+    /// Shows the files that arrive from `choices`, each time some do.
+    #[cfg(windows)]
+    pub fn show_choices(&self, choices: std::sync::mpsc::Receiver<Vec<PathBuf>>) {
+        let app = Arc::downgrade(&self.0);
+        std::thread::spawn(move || {
+            for select in choices {
+                let Some(app) = app.upgrade() else { return };
+                let Some(dir) = select[0].parent() else {
+                    continue;
+                };
+                let dir = dir.to_owned();
+                Self(app).show(Show {
+                    dir,
+                    select,
+                    leave: String::new(),
+                });
+            }
+        });
+    }
+
     /// Lets other programs show files here, when this is the default for folders.
     /// Takes a moment, so not on the UI thread.
     pub fn answer_calls(&self) {

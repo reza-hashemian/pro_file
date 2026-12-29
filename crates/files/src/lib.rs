@@ -23,6 +23,8 @@ mod preview;
 mod programs;
 mod search;
 mod server;
+#[cfg(windows)]
+mod shown;
 mod tags;
 pub mod text;
 mod trashcan;
@@ -37,3 +39,5 @@ pub use ops::{Control, OnConflict, Outcome, Progress, Transfer, free_name};
 pub use preview::Picture;
 #[cfg(windows)]
 pub use pro_file_disk::helper as disk_helper;
+#[cfg(windows)]
+pub use shown::choices;
