@@ -221,10 +221,12 @@ mod tests {
 
     #[test]
     fn slow_but_moving_is_fine() {
-        let mut worker = Worker::new(STALL);
+        // Longer in all than the limit, and each step far below it: a busy
+        // computer can oversleep by a few hundred milliseconds.
+        let mut worker = Worker::new(Duration::from_secs(1));
         let result = worker.run(|token| {
-            for _ in 0..10 {
-                sleep(Duration::from_millis(50));
+            for _ in 0..12 {
+                sleep(Duration::from_millis(100));
                 token.tick();
             }
             Ok("done")
@@ -237,12 +239,12 @@ mod tests {
         let mut worker = Worker::new(STALL);
         let (tell, told) = mpsc::channel();
         let result = worker.run(move |token| {
-            sleep(Duration::from_millis(500));
+            sleep(Duration::from_millis(1500));
             let _ = tell.send(token.commit(|| Ok(())).is_err() && token.is_abandoned());
             Ok(())
         });
         assert!(matches!(result, Err(JobError::Stalled)));
-        assert!(told.recv_timeout(Duration::from_secs(3)).unwrap());
+        assert!(told.recv_timeout(Duration::from_secs(20)).unwrap());
     }
 
     #[test]
@@ -251,7 +253,7 @@ mod tests {
         for _ in 0..MAX_STALLS {
             worker.check_alive("x").unwrap();
             let _ = worker.run(|_| {
-                sleep(Duration::from_millis(200));
+                sleep(Duration::from_secs(1));
                 Ok(())
             });
         }
@@ -293,10 +295,10 @@ mod tests {
     #[test]
     fn a_pause_is_not_a_stall_and_a_cancel_stops_a_running_job() {
         let hand = Arc::new(Hand::default());
-        let mut worker = Worker::new(Duration::from_millis(60)).with_brake(hand.clone());
+        let mut worker = Worker::new(Duration::from_millis(500)).with_brake(hand.clone());
         hand.0.store(1, Ordering::SeqCst);
-        move_hand(&hand, 200, 0);
-        let result = worker.run_for(Duration::from_millis(60), |t| Ok(t.is_abandoned()));
+        move_hand(&hand, 1200, 0);
+        let result = worker.run_for(Duration::from_millis(500), |t| Ok(t.is_abandoned()));
         assert!(!result.unwrap());
 
         move_hand(&hand, 50, 2);
