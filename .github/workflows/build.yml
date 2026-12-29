@@ -104,7 +104,10 @@ jobs:
           exit 1
         env:
           NOTES: |
-            - New in 0.5.1: "Show in folder" of browsers and chats selects the file and scrolls to it on Windows too, once Pro File is the default file manager
+            - New in 0.5.2: on Windows, "Show in folder" of Chrome, Firefox and Telegram selects the file and scrolls to it, also in Downloads, where 0.5.1 did not
+            - When an older copy is installed in another place, folders no longer open in that one; start Pro File once after the update
+
+            If Explorer already has the same folder open, Windows shows the file there.
 
             Since 0.5.0:
 
