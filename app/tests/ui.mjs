@@ -47,6 +47,10 @@ const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: at('.config'), XDG_DA
   // The real desktop must not notice any of this.
   DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(work, 'no-bus')}` };
 fs.mkdirSync(env.XDG_DATA_HOME);
+// Opening a file must not start the person's own programs.
+fs.mkdirSync(path.join(work, 'bin'));
+fs.writeFileSync(path.join(work, 'bin/xdg-open'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+env.PATH = `${path.join(work, 'bin')}:${env.PATH}`;
 const firstMatch = (stream, pattern) => new Promise((ok, no) => {
   let all = '';
   stream.on('data', d => { all += d; const m = all.match(pattern); if (m) ok(m[1]); });
@@ -1519,6 +1523,115 @@ await check('glass: on and off, how much, both looks, remembered', async () => {
   same(await alpha('#side'), 1);
   await js(`localStorage.setItem('pro-file', JSON.stringify({ ...JSON.parse(localStorage.getItem('pro-file')), glass: undefined }))`);
   await click(`document.querySelector('#panel [data-icon=close], #panel header .tool:last-child')`);
+});
+await check('a note never covers a menu', async () => {
+  write('note.txt');
+  await click(cell('note.txt'));
+  await key('F2');
+  await until(`document.activeElement.className === 'rename'`);
+  await type('other');
+  await key('Enter');
+  await until(() => has('other.txt'), 'renamed');
+  await until(`!!${cell('other.txt')}`);
+  await key('Ctrl+Z');
+  await until(`!!document.querySelector('.note') && !!${cell('note.txt')}`, 'the note');
+  const note = await js(`(() => { const r = document.querySelector('.note').getBoundingClientRect(); return [r.x + r.width / 2, r.y - 8]; })()`);
+  await click(note, { button: 'right' });
+  await until(`!!document.querySelector('.menu')`);
+  await sleep(200);
+  const free = await js(`(() => {
+    const n = document.querySelector('.note').getBoundingClientRect(), m = document.querySelector('.menu').getBoundingClientRect();
+    if (n.right < m.left || n.left > m.right || n.bottom < m.top || n.top > m.bottom) return 'they do not meet';
+    const x = (Math.max(n.left, m.left) + Math.min(n.right, m.right)) / 2, y = (Math.max(n.top, m.top) + Math.min(n.bottom, m.bottom)) / 2;
+    return document.elementFromPoint(x, y).closest('.menu') ? 'menu' : 'note';
+  })()`);
+  await shot('43-note-menu');
+  await key('Escape');
+  same(free, 'menu');
+  fs.unlinkSync(at('note.txt'));
+  await until(`!${cell('note.txt')}`);
+});
+await check('open with: the programs for a file, any other one, and for always', async () => {
+  const opened = path.join(work, 'opened');
+  const program = path.join(work, 'program.sh');
+  fs.writeFileSync(program, `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`, { mode: 0o755 });
+  const entry = (id, name) => fs.writeFileSync(path.join(env.XDG_DATA_HOME, 'applications', id), `[Desktop Entry]\nType=Application\nName=${name}\nExec=${program} ${name} %F\n`);
+  fs.mkdirSync(path.join(env.XDG_DATA_HOME, 'applications'), { recursive: true });
+  entry('pro-file-test-a.desktop', 'Alpha');
+  entry('pro-file-test-b.desktop', 'Beta');
+  write('open me.pftest', 'some text');
+  const list = at('.config/mimeapps.list');
+  fs.writeFileSync(list, '[Added Associations]\ntext/plain=pro-file-test-a.desktop;\n');
+  const ran = async name => {
+    await until(() => fs.existsSync(opened) && fs.readFileSync(opened, 'utf8').endsWith('\n'), `${name} runs`);
+    same(fs.readFileSync(opened, 'utf8').trim().split('\n'), [name, at('open me.pftest')]);
+    fs.unlinkSync(opened);
+  };
+  const ask = async () => {
+    await click(cell('open me.pftest'), { button: 'right' });
+    await click(labelled('.menu button', 'باز کردن با'));
+    await until(labelled('.menu button', 'برنامهٔ دیگر') + ' != null', 'the programs');
+  };
+  await until(cell('open me.pftest') + ' != null');
+  await ask();
+  await shot('40-open-with');
+  await click(labelled('.menu button', 'Alpha'));
+  await ran('Alpha');
+  await ask();
+  await click(labelled('.menu button', 'برنامهٔ دیگر'));
+  await until(`document.activeElement?.closest('.programs') != null`, 'the list of all');
+  await type('beta');
+  await until(`document.querySelectorAll('.programs .c-list button').length === 1`, 'one is left');
+  await click(`document.querySelector('.programs .tick input')`);
+  await shot('41-all-programs');
+  await key('Enter');
+  await ran('Beta');
+  await until(() => /text\/plain=pro-file-test-b\.desktop/.test(fs.readFileSync(list, 'utf8')), 'for always');
+  await ask();
+  expect(await js(`${labelled('.menu button', 'Beta')}.getAttribute('aria-current') === 'true'`), 'the usual one is not marked');
+  await key('Escape');
+  fs.unlinkSync(list);
+  fs.unlinkSync(at('open me.pftest'));
+});
+await check('archives: extracted here and elsewhere, asked for the password, put back', async () => {
+  const pack = (name, ...more) => execFileSync('7z', ['a', '-bso0', '-mmt1', ...more, at(name), at('پک')], { stdio: 'ignore' });
+  write('پک/یک.txt', 'one');
+  write('پک/دو.txt', 'two');
+  pack('plain.zip');
+  pack('secret.7z', '-pرمز', '-mhe=on');
+  fs.rmSync(at('پک'), { recursive: true });
+  const menuOn = async (name, text) => { await until(cell(name) + ' != null'); await click(cell(name), { button: 'right' }); await click(labelled('.menu button', text)); };
+  await click(cell('main.rs'), { button: 'right' });
+  await until(`!!document.querySelector('.menu')`);
+  same(await js(`${labelled('.menu button', 'استخراج')} == null`), true);
+  await key('Escape');
+  await menuOn('plain.zip', 'استخراج در همین‌جا');
+  await until(() => has('پک/دو.txt'), 'extracted');
+  same(fs.readFileSync(at('پک/یک.txt'), 'utf8'), 'one');
+  await until(async () => Q(await chosen()) === Q(['پک']), 'the result is chosen');
+  await key('Ctrl+Z');
+  await until(() => !has('پک'), 'put back');
+  await until(`!${cell('پک')}`, 'and gone from the window');
+
+  await menuOn('secret.7z', 'استخراج در…');
+  await click(labelled('.c-places button', 'خانه'));
+  await until(`document.querySelector('.c-crumbs button:last-child')?.textContent === 'home'`, 'home in the chooser');
+  await click(`[...document.querySelectorAll('.c-list button')].find(n => n.querySelector('span').textContent === 'inbox')`);
+  await click(labelled('.chooser .btn', 'انتخاب «inbox»'));
+  await until(labelled('.dialog', 'رمز دارد') + ' != null', 'the password');
+  await shot('42-password');
+  await type('غلط');
+  await key('Enter');
+  await until(labelled('.dialog p', 'رمز درست نیست') + ' != null', 'a wrong one');
+  same(fs.readdirSync(at('inbox')).filter(n => n.includes('.part') || n === 'پک'), []);
+  await type('رمز');
+  await key('Enter');
+  await until(() => has('inbox/پک/یک.txt'), 'extracted elsewhere');
+  await quiet();
+  fs.rmSync(at('inbox/پک'), { recursive: true });
+  fs.unlinkSync(at('plain.zip'));
+  fs.unlinkSync(at('secret.7z'));
+  await until(`!${cell('plain.zip')}`);
 });
 await check('sharing: a folder in the network, sent and received, and the end of it', async () => {
   write('share/عکس من.txt', 'picture');

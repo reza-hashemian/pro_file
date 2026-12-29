@@ -11,6 +11,12 @@ pro-file-disk.workspace = true
 pro-file-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Archives. All of it is Rust except for RAR, whose makers allow only their own code.
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+ruzstd = "0.8"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+tar = { version = "0.4", default-features = false }
 blake3 = { version = "1", features = ["pure"] }
 dirs = "6"
 encoding_rs = "0.8"
@@ -23,7 +29,8 @@ notify = "8"
 open = "5"
 qrcode = { version = "0.15", default-features = false }
 trash = "5"
-zip = { version = "7", default-features = false }
+unrar_sys = "0.5"
+zip = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "deflate64", "lzma"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -44,4 +51,7 @@ windows = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# Only the tests make archives.
+lzma-rust2 = { version = "0.27", features = ["encoder"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }
 tempfile = "3"

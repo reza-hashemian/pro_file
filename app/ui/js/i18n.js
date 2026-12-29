@@ -1,5 +1,8 @@
 const TEXT = {
   fa: {
+    'o-with': 'باز کردن با…', 'o-other': 'برنامهٔ دیگر…', 'o-find': 'اسم برنامه', 'o-none': 'برنامه‌ای با این اسم نیست', 'o-always': 'از این به بعد همیشه با همین باز شود',
+    'u-here': 'استخراج در همین‌جا', 'u-to': 'استخراج در…', 'u-password': '«{name}» رمز دارد', 'u-do': 'استخراج', 'job-unpack': 'استخراج فایل فشرده', 'did-unpack': 'فایل‌های استخراج‌شده به سطل زباله رفتند',
+    'e-bad-archive': 'این فایل فشرده خراب یا ناقص است', 'e-unknown-archive': 'این نوع فایل فشرده را نمی‌شناسم', 'e-part-missing': 'یکی از تکه‌های این فایل فشرده کنارش نیست', 'e-leads-out': 'می‌خواست بیرون از پوشه برود، پس کنار گذاشته شد',
     places: 'موارد دلخواه', disks: 'دیسک‌ها', home: 'خانه', desktop: 'میز کار', documents: 'سندها', downloads: 'دانلودها',
     pictures: 'عکس‌ها', music: 'موسیقی', videos: 'فیلم‌ها', trash: 'سطل زباله', root: 'دیسک سیستم',
     back: 'عقب', forward: 'جلو', up: 'پوشهٔ بالاتر', tiles: 'آیکون', list: 'فهرست', cols: 'ستونی', search: 'جستجو', options: 'گزینه‌ها',
@@ -194,6 +197,9 @@ const TEXT = {
     'n-opened': '{who} این را باز کرد: {what}', 'n-took': '{who} این را گرفت: {what}', 'n-sent': '{who} این را فرستاد: {what}',
   },
   en: {
+    'o-with': 'Open with…', 'o-other': 'Another program…', 'o-find': 'Name of the program', 'o-none': 'No program has this name', 'o-always': 'Always open such files with it',
+    'u-here': 'Extract here', 'u-to': 'Extract to…', 'u-password': '“{name}” has a password', 'u-do': 'Extract', 'job-unpack': 'Extracting an archive', 'did-unpack': 'The extracted files went to the Trash',
+    'e-bad-archive': 'This archive is damaged or not complete', 'e-unknown-archive': 'This kind of archive cannot be read here', 'e-part-missing': 'A part of this archive is not beside it', 'e-leads-out': 'Pointed outside of the folder and was left out',
     places: 'Favorites', disks: 'Disks', home: 'Home', desktop: 'Desktop', documents: 'Documents', downloads: 'Downloads',
     pictures: 'Pictures', music: 'Music', videos: 'Movies', trash: 'Trash', root: 'System disk',
     back: 'Back', forward: 'Forward', up: 'Parent folder', tiles: 'Icons', list: 'List', cols: 'Columns', search: 'Search', options: 'Options',

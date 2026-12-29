@@ -20,11 +20,13 @@ mod ops;
 mod page;
 mod places;
 mod preview;
+mod programs;
 mod search;
 mod server;
 mod tags;
 pub mod text;
 mod trashcan;
+mod unpack;
 mod volumes;
 
 pub use api::App;

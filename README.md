@@ -52,6 +52,8 @@ Want to write the rules yourself? **[Writing backup rules](docs/rules.md)** expl
 - Copy, paste and drag files to and from other programs, such as chats, browsers and editors
 - Undo for copying, moving, renaming and the trash
 - Backup, Git and the other tools open beside the files and keep their results while you browse
+- **Open with** any program from the right-click menu, once or always
+- Extract zip, rar, 7z and tar archives, also with a password, without installing anything
 - SMB and SFTP servers in the sidebar
 - A glass look, if you like it, as strong as you like it
 - Light and dark, English and Persian, with full right-to-left layout
@@ -148,6 +150,8 @@ The app is not signed, so Windows and macOS warn the first time. On Windows choo
 | Disk health and repair | yes | yes, new | not yet |
 | Git page | yes, needs Git | yes, needs Git | yes, needs Git |
 | Docker page | yes, needs Docker Compose | yes, untested | yes, untested |
+| Open with another program | yes | yes, untested | yes, untested |
+| Extracting archives | yes | yes, window untested | yes, window untested |
 | Default file manager | yes | yes, untested | not possible |
 | Sharing on the network | yes | yes, untested | yes, untested |
 | Glass look | blurred wallpaper, or clear | real blur, untested | real blur, untested |
@@ -219,5 +223,11 @@ cargo test
 cargo build -p pro-file-files --example bridge
 node app/tests/ui.mjs target/debug/examples/bridge /an/empty/folder
 ```
+
+### Code of others
+
+RAR archives are read with UnRAR by Alexander Roshal, under its own terms:
+
+> UnRAR source code may be used in any software to handle RAR archives without limitations free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR compression algorithm, which is proprietary. Distribution of modified UnRAR source code in separate form or as a part of other software is permitted, provided that full text of this paragraph, starting from "UnRAR source code" words, is included in license, or in documentation if license is not available, and in source code comments of resulting package.
 
 Found a bug or missing something? [Open an issue](https://github.com/reza-hashemian/pro_file/issues).

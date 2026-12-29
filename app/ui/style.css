@@ -245,6 +245,9 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .glass-page .first{border-top:0}.glass-more{margin-top:10px}.glass-more.off{opacity:.45}
 .much{display:grid;grid-template-columns:auto minmax(0,1fr) 44px;align-items:center;gap:12px;padding:12px 0}.much input{width:100%;accent-color:var(--accent)}.much output{text-align:end}
 
+/* choosing a program */
+.box.page:has(.programs){width:min(420px,92vw)}.programs{display:flex;flex-direction:column;gap:10px;padding:14px;height:min(440px,66vh)}.programs .c-list{border-radius:9px;box-shadow:inset 0 0 0 1px var(--line)}
+
 /* sharing */
 .shared{padding:14px 0 6px;border-top:1px solid var(--line)}.shared:first-child{border-top:0;padding-top:0}
 .shared .title{display:flex;align-items:center;gap:9px}.shared .title svg{width:18px;height:18px;color:var(--accent)}.shared .title b{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}
@@ -462,6 +465,8 @@ main{container-type:inline-size;display:flex;flex-direction:column;min-width:0;m
 .menu kbd{font:inherit;opacity:.6;direction:ltr}
 .menu hr{border:0;border-top:1px solid var(--line);margin:5px 10px}
 #toast{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);z-index:30;max-width:70%}
+/* a menu goes over the note: its entries must stay in reach */
+#layer:has(.menu){z-index:31}
 .note{display:flex;align-items:center;gap:14px;background:var(--ink);color:var(--win);border-radius:9px;padding:8px 14px;box-shadow:0 8px 26px #0005}
 .note button{font-weight:700;color:inherit;text-decoration:underline;text-underline-offset:3px}
 ::-webkit-scrollbar{width:9px;height:9px}

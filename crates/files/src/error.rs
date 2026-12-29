@@ -77,6 +77,13 @@ pub enum Code {
     VolumeBroken,
     DiskStuck,
     DiskLost,
+    BadArchive,
+    /// A name in an archive that points to a place outside of the new folder.
+    LeadsOut,
+    /// Not a kind of archive that can be read here.
+    UnknownArchive,
+    /// An archive in several files, and one of them is not there.
+    PartMissing,
     Cancelled,
     Other,
 }

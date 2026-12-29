@@ -54,6 +54,8 @@
 - کپی، چسباندن و کشیدن فایل به برنامه‌های دیگر و برعکس، مثل چت، مرورگر و ویرایشگر
 - برگرداندن کپی، انتقال، تغییر نام و سطل زباله
 - بکاپ، گیت و ابزارهای دیگر کنار فایل‌ها باز می‌شوند و وقتی در پوشه‌ها می‌گردی نتیجه‌شان می‌ماند
+- **باز کردن با** هر برنامه‌ای از منوی راست‌کلیک، یک بار یا برای همیشه
+- استخراج فایل‌های zip، rar، 7z و tar، رمزدارها هم، بدون نصب چیزی
 - سرورهای SMB و SFTP در نوار کناری
 - ظاهر شیشه‌ای، اگر دوست داری و هر قدر که دوست داری
 - حالت روشن و تیره، فارسی و انگلیسی، با چیدمان کامل راست‌به‌چپ
@@ -150,6 +152,8 @@
 | سلامت و تعمیر دیسک | دارد | دارد، تازه | هنوز نه |
 | صفحهٔ گیت | دارد، با نصب گیت | دارد، با نصب گیت | دارد، با نصب گیت |
 | صفحهٔ داکر | دارد، با Docker Compose | دارد، آزمایش‌نشده | دارد، آزمایش‌نشده |
+| باز کردن با برنامهٔ دیگر | دارد | دارد، آزمایش‌نشده | دارد، آزمایش‌نشده |
+| استخراج فایل فشرده | دارد | دارد، پنجره‌اش آزمایش‌نشده | دارد، پنجره‌اش آزمایش‌نشده |
 | فایل‌منیجر پیش‌فرض | دارد | دارد، آزمایش‌نشده | ممکن نیست |
 | اشتراک در شبکه | دارد | دارد، آزمایش‌نشده | دارد، آزمایش‌نشده |
 | ظاهر شیشه‌ای | کاغذدیواری محو، یا شفاف | محو واقعی، آزمایش‌نشده | محو واقعی، آزمایش‌نشده |
@@ -233,6 +237,16 @@ cargo test
 cargo build -p pro-file-files --example bridge
 node app/tests/ui.mjs target/debug/examples/bridge /an/empty/folder
 ```
+
+<div dir="rtl">
+
+### کد دیگران
+
+فایل‌های RAR با UnRAR نوشتهٔ Alexander Roshal باز می‌شوند که شرایط خودش را دارد:
+
+</div>
+
+> UnRAR source code may be used in any software to handle RAR archives without limitations free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR compression algorithm, which is proprietary. Distribution of modified UnRAR source code in separate form or as a part of other software is permitted, provided that full text of this paragraph, starting from "UnRAR source code" words, is included in license, or in documentation if license is not available, and in source code comments of resulting package.
 
 <div dir="rtl">
 

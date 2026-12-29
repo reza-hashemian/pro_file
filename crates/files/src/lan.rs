@@ -929,6 +929,13 @@ fn pack(share: &Share, roots: Vec<(OsString, PathBuf)>, stream: &TcpStream) -> i
 mod tests {
     use super::*;
 
+    /// A name that must be escaped, as far as the system allows such names.
+    const ODD: &str = if cfg!(windows) {
+        "a&b.html"
+    } else {
+        "<b>.html"
+    };
+
     struct Shared {
         _dir: tempfile::TempDir,
         root: PathBuf,
@@ -943,7 +950,7 @@ mod tests {
             let root = dir.path().canonicalize().unwrap().join("پوشه");
             fs::create_dir_all(root.join("sub/deep")).unwrap();
             fs::write(root.join("a b.txt"), "0123456789").unwrap();
-            fs::write(root.join("sub/deep/<b>.html"), "<script>1</script>").unwrap();
+            fs::write(root.join("sub/deep").join(ODD), "<script>1</script>").unwrap();
             fs::write(root.join(".env"), "SECRET").unwrap();
             fs::write(root.parent().unwrap().join("outside.txt"), "OUTSIDE").unwrap();
             let lan = Lan::default();
@@ -1000,12 +1007,16 @@ mod tests {
         assert!(!page.contains(".env"));
         let (head, page) = s.get("/sub/deep", "");
         assert!(head.contains("content-security-policy: default-src 'none'"));
-        assert!(page.contains("&lt;b&gt;.html") && !page.contains("<b>"));
+        assert!(page.contains(&page::escape(ODD)) && !page.contains(ODD));
         let (head, body) = s.get("/a%20b.txt", "");
         assert!(head.contains("text/plain") && head.contains("content-length: 10"));
         assert_eq!(body, "0123456789");
         // Pages of others never run here.
-        assert!(s.get("/sub/deep/%3Cb%3E.html", "").0.contains("attachment"));
+        assert!(
+            s.get(&format!("/sub/deep/{}", page::encode(ODD.as_ref())), "")
+                .0
+                .contains("attachment")
+        );
     }
 
     #[test]
@@ -1081,11 +1092,8 @@ mod tests {
         let text = format!("GET {}/?zip HTTP/1.1\r\n\r\n", s.base);
         let (_, bytes) = s.raw(&text, b"");
         let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes)).unwrap();
-        let names: Vec<_> = zip.file_names().map(str::to_owned).collect();
-        assert!(
-            names.contains(&"پوشه/sub/deep/<b>.html".to_owned()),
-            "{names:?}"
-        );
+        let names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert!(names.contains(&format!("پوشه/sub/deep/{ODD}")), "{names:?}");
         assert!(names.contains(&"a b.txt".to_owned()));
         assert!(!names.iter().any(|n| n.contains(".env")));
         let mut text = String::new();

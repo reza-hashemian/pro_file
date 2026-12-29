@@ -23,6 +23,7 @@ const GLYPHS = {
   eye: line('M1.5 8S4 3.7 8 3.7 14.5 8 14.5 8 12 12.3 8 12.3 1.5 8 1.5 8z') + '<circle cx="8" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/>',
   down: line('M8 3v10M4 9l4 4 4-4'), more: '<circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/>',
   branch: line('M5 5.5v5M11 7.2c0 2.6-6 1.4-6 3.3') + '<circle cx="5" cy="3.8" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="12.2" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="11" cy="5.5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+  archive: line('M2.500 6h11v7.500h-11zM2 3h12v3H2zM6.500 8.500h3'),
   tab: line('M2 12.5V6h4V3.5h6V6h2v6.5z'), undo: line('M5.5 3 2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H6'),
   find: line('m10.5 10.5 3 3') + '<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/>',
   backup: line('M13.5 8A5.5 5.5 0 1 1 11.7 4M13.5 2.5v3h-3M8 5v3l2 1.5'), space: line('M2 2.5h12v11H2zM8.5 2.5v11M8.5 8.5H14'),

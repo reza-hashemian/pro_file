@@ -51,9 +51,9 @@ export function ask({ title, text, list = [], code = false, body, buttons }) {
     const shade = el('div.shade', { onpointerdown: e => e.target === shade && closeLayer() }, box);
     show(shade, () => resolve(answer));
     body?.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); box.querySelector('.main').click(); }
+      if (e.key === 'Enter' && /^(text|password)$/.test(e.target.type)) { e.preventDefault(); box.querySelector('.main').click(); }
     });
-    (body?.querySelector('input[type=text]:not(:disabled)') ?? box.querySelector('.main') ?? box.querySelector('button')).focus();
+    (body?.querySelector('input:is([type=text],[type=password]):not(:disabled)') ?? box.querySelector('.main') ?? box.querySelector('button')).focus();
   });
 }
 

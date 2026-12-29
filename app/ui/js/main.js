@@ -10,6 +10,9 @@ import { editTag, forgetTag, isOwn, loadTags, tagName } from './tags.js';
 import { listEnded } from './lists.js';
 import { lookProgress, openLeftovers, openSpace, openTwins, setToolActions } from './tools.js';
 import { openPalette, paletteFound } from './palette.js';
+import { choose } from './chooser.js';
+import { openWith } from './programs.js';
+import { isPacked, unpack, wantsPassword } from './unpack.js';
 import { openServer } from './server.js';
 import { openAbout, startAbout } from './about.js';
 import { dockerChip, dockerEvent, dockerLook, openDocker, startDocker, toggleDocker } from './docker.js';
@@ -1192,6 +1195,12 @@ async function watchDisks() {
 
 /* ---------- menus and keys ---------- */
 
+const unpackTo = guard(async () => {
+  const paths = selected().map(i => i.path);
+  const found = await choose({ title: t('u-to'), start: noFolder() ? home : here().path });
+  if (found) await unpack(paths, found.path);
+});
+
 const key = text => (mac() ? text.replace('Ctrl+', '⌘').replace('Shift+', '⇧') : text);
 
 function contextMenu(event, grid) {
@@ -1207,8 +1216,12 @@ function contextMenu(event, grid) {
       ? [{ icon: 'undo', label: t('restore'), run: () => restore(selected()) }, null, { icon: 'trash', label: t('deleteNow'), run: () => purge(selected()) }]
       : [{ icon: 'trash', label: t('emptyTrash'), run: emptyTrash, off: !here().data.items.length }];
   } else if (item) {
+    const packed = selected().every(isPacked);
     entries = [
       { icon: 'documents', label: t('open'), run: () => openItem(item), keys: 'Enter', off: many },
+      { icon: 'tiles', label: t('o-with'), run: () => openWith(event.clientX, event.clientY, selected().map(i => i.path)) },
+      packed && { icon: 'archive', label: t('u-here'), run: () => unpack(selected().map(i => i.path)) },
+      packed && { icon: 'archive', label: t('u-to'), run: unpackTo },
       item.kind === 'dir' && { icon: 'tab', label: t('openTab'), run: () => openTab(item.path), off: many },
       { icon: 'look', label: t('look'), run: () => look(item), keys: 'Space' },
       { icon: 'info', label: t('info'), run: () => look(item, true), keys: key('Ctrl+I') },
@@ -1489,6 +1502,7 @@ function backendEvent(event) {
     if (ended.batch) listEnded(ended.batch);
     if (ended.backup) backupEnded(ended.backup, ended.state);
     if (ended.label === 'plan' || ended.label === 'verify') return;
+    if (wantsPassword(ended)) return;
     if (ended.rescued) rescued(ended.rescued);
     else if (ended.problems.length) showProblems(ended.problems);
     else if (ended.state === 'cancelled' && !ended.backup && !ended.batch) toast(t('cancelled'));

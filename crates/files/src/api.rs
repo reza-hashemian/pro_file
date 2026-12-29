@@ -17,8 +17,8 @@ use crate::ops::{self, Control, OnConflict, Transfer, check_name, check_not_insi
 use crate::text::Needle;
 use crate::trashcan::{self, Trashed};
 use crate::{
-    Item, Picture, backdrop, covers, free_name, list, path_of, places, preview, search, server,
-    tags, token_of,
+    Item, Picture, backdrop, covers, free_name, list, path_of, places, preview, programs, search,
+    server, tags, token_of, unpack,
 };
 
 type Send_ = dyn Fn(Value) + Send + Sync;
@@ -221,6 +221,14 @@ fn keep() -> OnConflict {
 }
 
 #[derive(Deserialize)]
+struct Unpack {
+    path: String,
+    /// Beside the archive when nothing is said.
+    to: Option<String>,
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Job {
     id: u64,
     action: String,
@@ -365,6 +373,31 @@ impl App {
                 open::that_detached(&path).at(&path)?;
                 Ok(Value::Null)
             }
+            "programs" => {
+                #[derive(Deserialize)]
+                struct For {
+                    path: Option<String>,
+                    persian: bool,
+                }
+                let For { path, persian } = args(input)?;
+                match path {
+                    Some(path) => answer(programs::offer(&path_of(&path)?, persian)),
+                    None => answer(programs::all(persian)),
+                }
+            }
+            "open_with" => {
+                #[derive(Deserialize)]
+                struct With {
+                    paths: Vec<String>,
+                    id: Option<String>,
+                    #[serde(default)]
+                    always: bool,
+                }
+                let with: With = args(input)?;
+                programs::open(&paths(&with.paths)?, with.id.as_deref(), with.always)?;
+                Ok(Value::Null)
+            }
+            "unpack" => self.unpack(args(input)?),
             "terminal" => answer(places::open_terminal(&path_of(&args::<At1>(input)?.path)?)?),
             _ if name.starts_with("look_") => self.insight(name, input),
             _ if name.starts_with("backup_") => self.backup(name, input),
@@ -643,6 +676,49 @@ impl App {
             copy: input.copy,
         };
         answer(self.start_job(label, transfer, Some(parts)).0)
+    }
+
+    /// Takes an archive apart as a job. A missing password is a problem of the job; the
+    /// window asks for it and starts another one.
+    fn unpack(&self, input: Unpack) -> Result<Value> {
+        // One after the other, however many were chosen.
+        static TURN: Mutex<()> = Mutex::new(());
+        const LABEL: &str = "unpack";
+        let path = path_of(&input.path)?;
+        let to = match &input.to {
+            Some(to) => path_of(to)?,
+            None => path.parent().unwrap_or(&path).into(),
+        };
+        let (id, control) = self.new_job();
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            let password = input.password.as_deref();
+            let done = unpack::unpack(&path, &to, password, &control, &mut |progress| {
+                app.send(json!({
+                    "type": "job", "id": id, "label": LABEL, "count": 1,
+                    "state": "running", "progress": progress,
+                }));
+            });
+            drop(turn);
+            app.end_job(id);
+            let (state, problems, created) = match done {
+                Ok(done) => {
+                    let made = vec![done.made];
+                    let created = tokens(&made);
+                    app.remember(LABEL, vec![Undo::Created(made)]);
+                    ("done", done.problems, created)
+                }
+                Err(unpack::Stop::Cancelled) => ("cancelled", vec![], vec![]),
+                Err(unpack::Stop::Failed(failure)) => ("done", vec![failure], vec![]),
+            };
+            app.send(json!({
+                "type": "job", "id": id, "label": LABEL, "count": 1, "state": state,
+                "problems": problems, "created": created,
+                "archive": { "path": input.path, "to": input.to },
+            }));
+        });
+        answer(id)
     }
 
     /// Registers a job, so that the pause and cancel buttons reach it.
